@@ -9,4 +9,4 @@ Reject data that would break searches later, and send long searches.
   were indexed as `float` before, which loses the precision of values like timestamps.
 - `indexDocuments()` fails without documents, unless `allowEmpty` is set, and only deletes collections that it created,
   which it marks in their metadata. Delete collections of earlier versions by hand once.
-- Searches that are too long for a url, like with a filter by many ids, are sent as a multi search.
+- Searches that are too long for a URL, like with a filter by many IDs, are sent as a multi search.

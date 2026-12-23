@@ -8,7 +8,7 @@ comments. This is not the official `typesense` client: its method names, snake c
 
 - Define each collection once with `defineCollection()`, and import it for both indexing and searching.
 - Create one client for each purpose: `createTypesenseSearchClient()` for the app, `createTypesenseIndexClient()` for
-  indexing scripts, `createTypesenseAdminClient()` for api keys and synonym sets. Never send the key of the last two to a
+  indexing scripts, `createTypesenseAdminClient()` for API keys and synonym sets. Never send the key of the last two to a
   browser.
 - Build filters with `filterBy: (f) => ...`, which escapes values. Never pass user input to `f.raw()`.
 - When a field is rejected by the types, change `fields` of the collection, like `facet: true` or `sort: true`, and index
@@ -183,8 +183,8 @@ Searching:
 - `f.eq()` matches the whole value, and `f.match()` words in it. Both ignore case. `f.notEq()` also matches documents
   without the field.
 - Values with a backtick throw a `FilterValueError`, so handle it when filtering by user input.
-- Limit the number of selected facet values from a url. Each one outside the most frequent values takes another search.
-- `highlightFields` must be in `queryBy`. Highlights are segments of text, not html, so render them without
+- Limit the number of selected facet values from a URL. Each one outside the most frequent values takes another search.
+- `highlightFields` must be in `queryBy`. Highlights are segments of text, not HTML, so render them without
   `innerHTML`.
 - `perPage` is at most 250. To read all documents, use `export()` of the index client.
 - The types of facet values and group keys come from the schema, but only documents are validated.
@@ -196,7 +196,7 @@ Searching:
 Errors:
 
 - `CollectionNotFoundError`: nothing was indexed yet, which is worth handling in an app.
-- `TypesenseImportError`: has the `failures` by document id.
+- `TypesenseImportError`: has the `failures` by document ID.
 - `RequestError` is the base of `HttpError`, `TimeoutError`, `NetworkError`, `ValidationError` and others.
   `isServiceUnavailableError()` tells whether trying again later may help.
 - When a search in `multiSearch()` fails, all of them throw. The `cause` of the `HttpError` tells which one failed.
@@ -207,7 +207,7 @@ Don't look for these in the package, or invent options for them.
 
 | Not supported                                                 | Instead                                                                                                                     |
 | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Joins (`reference` fields)                                    | Copy what results show of related records into each document, or search the related collection by id                        |
+| Joins (`reference` fields)                                    | Copy what results show of related records into each document, or search the related collection by ID                        |
 | Semantic and hybrid search                                    | Send `vector_query` with `additionalParams`. The distance of hits is not returned, and `queryBy` only accepts string fields |
 | Presets and stopwords                                         | Create them with the HTTP API, and send `preset` or `stopwords` with `additionalParams`                                     |
 | Curation sets                                                 | `pinnedHits` and `hiddenHits` of each search                                                                                |

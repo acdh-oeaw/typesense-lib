@@ -211,7 +211,7 @@ export function createTypesenseAdminClient(options: ClientOptions): TypesenseAdm
 	};
 }
 
-/** Needs no api key, like for a readiness check before indexing. */
+/** Needs no API key, like for a readiness check before indexing. */
 export async function isTypesenseHealthy(
 	options: Pick<ClientOptions, "url" | "fetch">,
 ): Promise<boolean> {

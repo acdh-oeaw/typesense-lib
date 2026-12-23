@@ -1,6 +1,6 @@
 /**
- * Characters from the private use area, which documents don't contain, rather than html tags like the default `<mark>`,
- * because Typesense does not escape the html in documents.
+ * Characters from the private use area, which documents don't contain, rather than HTML tags like the default `<mark>`,
+ * because Typesense does not escape the HTML in documents.
  */
 export const highlightStartTag = "";
 export const highlightEndTag = "";
@@ -10,7 +10,7 @@ export interface HighlightSegment {
 	isMatch: boolean;
 }
 
-/** Splits a snippet into the parts that match the query and those that don't, so they render without html. */
+/** Splits a snippet into the parts that match the query and those that don't, so they render without HTML. */
 export function parseHighlight(snippet: string): Array<HighlightSegment> {
 	const segments: Array<HighlightSegment> = [];
 

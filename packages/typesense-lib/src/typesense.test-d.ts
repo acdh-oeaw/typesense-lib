@@ -233,14 +233,14 @@ export async function invalidFields(): Promise<void> {
 	await client.collection(collection).search({
 		q: "a",
 		queryBy: ["title"],
-		// @ts-expect-error -- ids are strings
+		// @ts-expect-error -- IDs are strings
 		filterBy: (f) => f.eq("id", 1),
 	});
 
 	await client.collection(collection).search({
 		q: "a",
 		queryBy: ["title"],
-		// @ts-expect-error -- ids only match exactly
+		// @ts-expect-error -- IDs only match exactly
 		filterBy: (f) => f.match("id", "1"),
 	});
 
@@ -469,7 +469,7 @@ export async function includeFields(): Promise<void> {
 		includeFields: ["id"],
 	});
 	ids.hits[0]?.document satisfies { id: string } | undefined;
-	// @ts-expect-error -- only the id
+	// @ts-expect-error -- only the ID
 	void ids.hits[0]?.document.title;
 
 	const document = await client.collection(collection).getDocument("1");

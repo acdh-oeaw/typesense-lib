@@ -33,7 +33,7 @@ type RequestBody =
 	| { body?: BodyInit | undefined; json?: never }
 	| {
 			body?: never;
-			/** Serialized with `JSON.stringify`, and sent with a json `content-type`. */
+			/** Serialized with `JSON.stringify`, and sent with a JSON `content-type`. */
 			json: unknown;
 	  };
 
@@ -42,7 +42,7 @@ interface BaseRequestOptions extends Omit<RequestInit, "body" | "method" | "sign
 	/** @default "get" */
 	method?: HttpMethod | undefined;
 	/**
-	 * Retries after network errors, and http 408, 429 and 5xx, for safe requests only. Waits with exponential backoff, or
+	 * Retries after network errors, and HTTP 408, 429 and 5xx, for safe requests only. Waits with exponential backoff, or
 	 * as long as a `retry-after` header asks, if that fits within the `timeout` and is at most a minute.
 	 *
 	 * @default 0
@@ -69,7 +69,7 @@ export type RequestOptions<
 > = BaseRequestOptions &
 	RequestBody & {
 		responseType: TResponseType;
-		/** Validates a json response body. */
+		/** Validates a JSON response body. */
 		schema?: (TResponseType extends "json" ? TSchema : never) | undefined;
 	};
 
@@ -94,7 +94,7 @@ const maxRetryDelay = 60_000;
 
 /**
  * Throws a `RequestError` subclass for errors at runtime, like an unreachable server or an error status. Invalid
- * arguments, like a malformed url, throw as they are, because they are bugs.
+ * arguments, like a malformed URL, throw as they are, because they are bugs.
  */
 export async function request<
 	TResponseType extends ResponseType,
@@ -228,7 +228,7 @@ export async function request<
 			} else if (responseType === "text") {
 				data = await response.text();
 			} else {
-				/** An empty body, like for http 204, has no json value. */
+				/** An empty body, like for HTTP 204, has no JSON value. */
 				const text = await response.text();
 				data = text === "" ? undefined : JSON.parse(text);
 			}
@@ -271,7 +271,7 @@ function getRetryDelay(error: HttpError | NetworkError, attempt: number): number
 	return Math.min(300 * 2 ** attempt, maxRetryDelay) * (1 - Math.random() * 0.3);
 }
 
-/** Either seconds or an http date. */
+/** Either seconds or an HTTP date. */
 function parseRetryAfter(value: string | null): number | null {
 	if (value == null) {
 		return null;

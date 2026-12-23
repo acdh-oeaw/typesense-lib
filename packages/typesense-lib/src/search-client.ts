@@ -570,14 +570,14 @@ export interface CollectionSearch<TCollection extends Collection> {
 		>
 	>;
 	/**
-	 * The document with the id, or `null`. A search, rather than a retrieval, so that the search api key is enough, and
+	 * The document with the ID, or `null`. A search, rather than a retrieval, so that the search API key is enough, and
 	 * the filters that a scoped key embeds apply.
 	 */
 	getDocument: (id: string, options?: SearchOptions) => Promise<DocumentOf<TCollection> | null>;
 }
 
 /**
- * Needs an api key with the `documents:search` action. Services depend on this interface, so that tests can pass a
+ * Needs an API key with the `documents:search` action. Services depend on this interface, so that tests can pass a
  * fake.
  */
 export interface TypesenseSearchClient {
@@ -643,7 +643,7 @@ function getQueryParameters(queryBy: AnySearchParams["queryBy"]): Record<string,
 	return parameters;
 }
 
-/** Typesense reads the ids of pinned and hidden hits without escaping, separated by `,` and `:`. */
+/** Typesense reads the IDs of pinned and hidden hits without escaping, separated by `,` and `:`. */
 function formatHitId(id: string): string {
 	if (id.includes(",") || id.includes(":")) {
 		throw new TypeError(`Cannot pin or hide the document "${id}", whose id contains "," or ":".`);
@@ -1099,7 +1099,7 @@ export function createTypesenseSearchClient(options: ClientOptions): TypesenseSe
 	const endpoint = createEndpoint(options.url);
 	const headers = createHeaders(apiKey);
 
-	/** Sends a search that is too long for a url, like with a filter by many ids, in the body of a multi search. */
+	/** Sends a search that is too long for a URL, like with a filter by many IDs, in the body of a multi search. */
 	async function sendSearch(
 		name: string,
 		parameters: Record<string, string | number | boolean>,
@@ -1411,7 +1411,7 @@ export function createTypesenseSearchClient(options: ClientOptions): TypesenseSe
 						.map((value) => [field, value] as const);
 		});
 
-		/** One batch after the other, so that a long selection, like from a url, doesn't flood Typesense. */
+		/** One batch after the other, so that a long selection, like from a URL, doesn't flood Typesense. */
 		for (let start = 0; start < missing.length; start += maxMultiSearches) {
 			const missingBatch = missing.slice(start, start + maxMultiSearches);
 			const counts = await multiSearch(

@@ -157,7 +157,7 @@ describe("documents", () => {
 		const documents = [
 			{ id: "1", title: "Vienna" },
 			{ id: "2", title: "Graz", year: 1900.5 },
-			/** `null` in json. */
+			/** `null` in JSON. */
 			{ id: "3", title: "Linz", year: Number.NaN },
 		];
 
