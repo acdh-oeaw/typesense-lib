@@ -1,0 +1,41 @@
+{
+	"name": "@acdh-oeaw/typesense-lib-monorepo",
+	"private": true,
+	"license": "MIT",
+	"workspaces": [
+		"packages/*",
+		"apps/*"
+	],
+	"type": "module",
+	"scripts": {
+		"build": "bun run --filter \"@acdh-oeaw/typesense-lib\" build",
+		"dev": "bun run build && bun run --filter \"@acdh-oeaw/typesense-lib-example\" dev",
+		"test": "bun test packages/typesense-lib/src",
+		"test:integration": "bun test packages/typesense-lib/integration",
+		"lint:check": "bun lint",
+		"lint:fix": "bun lint --fix",
+		"format:check": "bun fmt --check",
+		"format:fix": "bun fmt",
+		"types:check": "bun run --filter \"*\" types:check",
+		"validate": "bun run format:check && bun run lint:check && bun run build && bun run types:check && bun run test",
+		"changeset:add": "changeset",
+		"changeset:status": "changeset status",
+		"changeset:version": "changeset version && bun install && bun run format:fix",
+		"changeset:publish": "bun run build && changeset publish"
+	},
+	"devDependencies": {
+		"@changesets/changelog-github": "2.0.1",
+		"@changesets/cli": "3.1.0",
+		"@types/bun": "^1.5.0"
+	},
+	"devEngines": {
+		"packageManager": {
+			"name": "bun",
+			"version": "^1.5.0"
+		},
+		"runtime": {
+			"name": "bun",
+			"version": "^1.5.0"
+		}
+	}
+}

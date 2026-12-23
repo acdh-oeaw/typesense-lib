@@ -1,0 +1,11 @@
+{
+	"extends": "../../tsconfig.base.json",
+	"compilerOptions": {
+		"composite": false,
+		"lib": ["DOM", "DOM.Iterable", "ESNext"],
+		/** Schemas are inferred by design, so their types cannot be annotated. */
+		"isolatedDeclarations": false,
+		"exactOptionalPropertyTypes": false
+	},
+	"include": ["src", "integration"]
+}

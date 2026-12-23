@@ -1,0 +1,11 @@
+name: typesense-lib
+
+services:
+  typesense:
+    image: typesense/typesense:30.2
+    # the same variables as in the validate workflow, where service containers cannot set a command.
+    environment:
+      TYPESENSE_API_KEY: typesense
+      TYPESENSE_DATA_DIR: /tmp
+    ports:
+      - 127.0.0.1:8108:8108

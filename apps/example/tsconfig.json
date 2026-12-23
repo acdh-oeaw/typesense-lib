@@ -1,0 +1,9 @@
+{
+	"extends": "../../tsconfig.base.json",
+	"compilerOptions": {
+		"composite": false,
+		/** Schemas are inferred by design, so their types cannot be annotated. */
+		"isolatedDeclarations": false
+	},
+	"include": ["src"]
+}

@@ -1,0 +1,20 @@
+name: Setup
+description: Install bun (version from `devEngines.packageManager` in package.json) and dependencies.
+
+runs:
+  using: composite
+  steps:
+    # `oven-sh/setup-bun` only reads `packageManager` and `engines.bun`, not `devEngines`.
+    - name: Read bun version
+      id: bun-version
+      shell: bash
+      run: echo "version=$(jq -r '.devEngines.packageManager.version' package.json)" >> "$GITHUB_OUTPUT"
+
+    - name: Set up bun
+      uses: oven-sh/setup-bun@v2
+      with:
+        bun-version: ${{ steps.bun-version.outputs.version }}
+
+    - name: Install dependencies
+      shell: bash
+      run: bun install --frozen-lockfile

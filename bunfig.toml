@@ -1,0 +1,24 @@
+[install]
+exact = true
+
+[run]
+bun = true
+
+[test]
+root = "."
+
+[lint]
+# typeAware = true
+
+[lint.rules]
+"eqeqeq" = ["error", "smart"]
+
+[fmt]
+printWidth = 100
+useTabs = true
+sortPackageJson = true
+
+# Collections in tests are often only used for their types.
+[[lint.overrides]]
+files = ["packages/typesense-lib/src/**/*.test.ts"]
+rules = { "@typescript-eslint/no-unused-vars" = "off" }

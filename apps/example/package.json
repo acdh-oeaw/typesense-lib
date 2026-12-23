@@ -1,0 +1,17 @@
+{
+	"$schema": "https://www.schemastore.org/package.json",
+	"name": "@acdh-oeaw/typesense-lib-example",
+	"private": true,
+	"license": "MIT",
+	"type": "module",
+	"scripts": {
+		"dev": "bun --watch ./src/server.ts",
+		"index": "bun ./src/index-letters.ts",
+		"start": "bun ./src/server.ts",
+		"types:check": "bun check"
+	},
+	"dependencies": {
+		"@acdh-oeaw/typesense-lib": "workspace:*",
+		"valibot": "^1.6.0"
+	}
+}

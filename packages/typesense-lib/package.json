@@ -1,0 +1,39 @@
+{
+	"$schema": "https://www.schemastore.org/package.json",
+	"name": "@acdh-oeaw/typesense-lib",
+	"version": "0.0.0",
+	"description": "A typed client for Typesense, with collections defined by valibot schemas.",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/acdh-oeaw/typesense-lib.git",
+		"directory": "packages/typesense-lib"
+	},
+	"files": [
+		"dist",
+		"!dist/**/*.aot.ts",
+		"license",
+		"readme.md"
+	],
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		}
+	},
+	"publishConfig": {
+		"access": "public"
+	},
+	"scripts": {
+		"build": "rm -rf ./dist && bun build ./src/index.ts --outdir ./dist --target browser --packages external --sourcemap=linked --dts",
+		"types:check": "bun check"
+	},
+	"devDependencies": {
+		"valibot": "^1.6.0"
+	},
+	"peerDependencies": {
+		"valibot": "^1.6.0"
+	}
+}
