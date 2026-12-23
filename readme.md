@@ -48,7 +48,7 @@ bun run build && bun run --filter "@acdh-oeaw/typesense-lib-example" index # sam
 bun run dev # http://localhost:3000
 ```
 
-They use the server and api key in `docker/compose.yaml`, unless `TYPESENSE_URL` and `TYPESENSE_API_KEY` are set.
+They use the server and API key in `docker/compose.yaml`, unless `TYPESENSE_URL` and `TYPESENSE_API_KEY` are set.
 
 ## Releases
 

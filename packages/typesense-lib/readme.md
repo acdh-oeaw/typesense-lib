@@ -12,7 +12,7 @@ It only needs `fetch`, so it runs in Node.js, Bun and browsers.
 ## Collections
 
 A collection is defined with `defineCollection()`, from
-a valibot schema of its documents and the paths of the fields to index. The Typesense type of each field comes from the
+a Valibot schema of its documents and the paths of the fields to index. The Typesense type of each field comes from the
 schema, like `int64` for `v.pipe(v.number(), v.integer())`, while numbers that may not be integers need a `type`, like
 `{ type: "float" }`. The document schema types the documents to index and
 validates those in search results, also the fields that are stored but not indexed. Fields in arrays of objects, like
@@ -48,11 +48,11 @@ const result = await client.collection(lettersCollection).search({
 
 ## Clients
 
-Each client needs the permissions of one kind of api key:
+Each client needs the permissions of one kind of API key:
 
 - `createTypesenseSearchClient()` searches
 - `createTypesenseIndexClient()` manages collections, aliases and documents
-- `createTypesenseAdminClient()` manages api keys and synonym sets, so only use it in scripts
+- `createTypesenseAdminClient()` manages API keys and synonym sets, so only use it in scripts
 
 ```ts
 const client = createTypesenseSearchClient({ url: "http://localhost:8108", apiKey: "..." });
@@ -80,7 +80,7 @@ Options of a field that the client does not support yet go in `additionalOptions
 `client.collection(lettersCollection).export()` of the index client reads documents as they are iterated with
 `for await`, so that they don't need to fit into memory. `Array.fromAsync()` returns them as an array.
 
-The index api key needs the actions `collections:list`, `collections:create`, `collections:delete`, `documents:import`,
+The index API key needs the actions `collections:list`, `collections:create`, `collections:delete`, `documents:import`,
 `documents:create` and `aliases:upsert`, for the collections `letters(_[0-9]+)?`. Typesense does not limit aliases to
 collections, so an index key can switch any alias on the server. Keep it as safe as an admin key.
 
@@ -127,9 +127,9 @@ in a union search, so count them with a search of each collection.
 
 `groupedSearch()` groups hits by the values of facet fields, like letters by their sender, and pages count groups.
 `excludeFields` leaves out top-level fields of hits, like a long text, and `includeFields` only returns those and `id`,
-like only `["id"]` to collect ids. The type of their documents omits or picks them. `getDocument()` returns a
-document by its id, or `null`, with the search api key. `export()` of the index client also takes
-`includeFields`, like the ids for a sitemap.
+like only `["id"]` to collect IDs. The type of their documents omits or picks them. `getDocument()` returns a
+document by its ID, or `null`, with the search API key. `export()` of the index client also takes
+`includeFields`, like the IDs for a sitemap.
 
 ## Filters and highlights
 
@@ -137,7 +137,7 @@ The filter builder escapes values, so filters can contain user input. Filters an
 `v.picklist()`, or a union of literals, only accept its values, so check user input first, like with `v.is()`. The values
 in `result.facets` and the keys of groups have the same types, but are not validated, unlike documents. Highlights are segments of text in the shape of
 the document, like `highlights.persons[1].hobbies[0]`, to render each match in a `<mark>`, without the
-html of documents. A long text is highlighted as a snippet around the matches, with `highlightAffixWords` words on each
+HTML of documents. A long text is highlighted as a snippet around the matches, with `highlightAffixWords` words on each
 side, or as a whole with `{ field: "body", full: true }` in `highlightFields`.
 
 Search on the server when possible, so that the search key stays secret. `createTypesenseSearchClient()` also works in the
@@ -162,7 +162,7 @@ again. The client doesn't support them. Instead:
 - Copy what results show of related records into each document, like `persons` above, or the title of a work into its
   translations. This also makes them searchable, facetable and sortable.
 - Show a few related records of each result, and their number, like the latest translations of each work, with a
-  grouped search of the related collection by the id of the result. The id field needs `facet: true`, and `perPage` at
+  grouped search of the related collection by the ID of the result. The ID field needs `facet: true`, and `perPage` at
   least the number of results, because pages count groups:
 
   ```ts
@@ -180,14 +180,14 @@ again. The client doesn't support them. Instead:
   Each group has at most 4 hits, and `found` counts all translations of the work. Works without translations have no
   group. Skip the search on a page without results, because `f.in()` throws for an empty list.
 
-- Load all related records of a page, like those of each kind on a detail page, with searches by its id, in one
+- Load all related records of a page, like those of each kind on a detail page, with searches by its ID, in one
   `client.multiSearch()`.
 
 ## Not supported
 
 | Not supported                                                 | Instead                                                                                                                     |
 | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Joins (`reference` fields)                                    | Copy what results show of related records into each document, or search the related collection by id                        |
+| Joins (`reference` fields)                                    | Copy what results show of related records into each document, or search the related collection by ID                        |
 | Semantic and hybrid search                                    | Send `vector_query` with `additionalParams`. The distance of hits is not returned, and `queryBy` only accepts string fields |
 | Presets and stopwords                                         | Create them with the HTTP API, and send `preset` or `stopwords` with `additionalParams`                                     |
 | Curation sets                                                 | `pinnedHits` and `hiddenHits` of each search                                                                                |
