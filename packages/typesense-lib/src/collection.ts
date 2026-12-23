@@ -291,7 +291,7 @@ export type TopLevelField<TCollection extends Collection> = Exclude<
 	"id"
 >;
 
-/** Top-level fields that hits can include, also `id` alone, like the ids for a sitemap. */
+/** Top-level fields that hits can include, also `id` alone, like the IDs for a sitemap. */
 export type IncludeField<TCollection extends Collection> = keyof DocumentInputOf<TCollection> &
 	string;
 

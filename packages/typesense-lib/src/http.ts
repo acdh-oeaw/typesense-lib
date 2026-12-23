@@ -14,7 +14,7 @@ export type Endpoint = (
 
 export function createEndpoint(url: string): Endpoint {
 	return (path, searchParams = {}) => {
-		/** Keeps the path of the url, like of a server behind a proxy at `/typesense`. */
+		/** Keeps the path of the URL, like of a server behind a proxy at `/typesense`. */
 		const base = new URL(url);
 		const endpoint = new URL(base.pathname.replace(/\/+$/, "") + path, base);
 
@@ -28,7 +28,7 @@ export function createEndpoint(url: string): Endpoint {
 	};
 }
 
-/** The api key goes in a header, so that it does not end up in logs and error messages with the url. */
+/** The API key goes in a header, so that it does not end up in logs and error messages with the URL. */
 export function createHeaders(apiKey: string): Record<string, string> {
 	return { "x-typesense-api-key": apiKey };
 }

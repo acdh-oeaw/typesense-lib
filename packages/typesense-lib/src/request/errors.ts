@@ -6,14 +6,14 @@ interface RequestErrorOptions {
 	url: string;
 }
 
-/** Removes credentials in the url, like `https://user:password@example.com`, which would end up in logs. */
+/** Removes credentials in the URL, like `https://user:password@example.com`, which would end up in logs. */
 function redactUrl(url: string): string {
 	let parsed: URL;
 
 	try {
 		parsed = new URL(url);
 	} catch {
-		/** Relative urls have no credentials. */
+		/** Relative URLs have no credentials. */
 		return url;
 	}
 
@@ -84,7 +84,7 @@ export class HttpError extends RequestError {
 	}
 }
 
-/** The response body is not valid, like malformed json. */
+/** The response body is not valid, like malformed JSON. */
 export class ParseError extends RequestError {
 	override readonly name = "ParseError";
 

@@ -37,7 +37,7 @@ export interface Alias {
 }
 
 export interface ImportOptions {
-	/** `create` fails for documents with an existing id, `upsert` replaces them. The default is `create`. */
+	/** `create` fails for documents with an existing ID, `upsert` replaces them. The default is `create`. */
 	action?: "create" | "upsert" | undefined;
 	/** Documents for each request. The default is 1000. */
 	batchSize?: number | undefined;
@@ -75,7 +75,7 @@ export interface CollectionDocuments<TCollection extends Collection> {
 	) => Promise<number>;
 	/**
 	 * All documents, validated with the document schema, so with its output. With `includeFields`, only those top-level
-	 * fields and `id`, like the ids for a sitemap. Reads the documents as they are iterated, so that they don't need to
+	 * fields and `id`, like the IDs for a sitemap. Reads the documents as they are iterated, so that they don't need to
 	 * fit into memory, and throws errors while iterating. `Array.fromAsync()` returns them as an array.
 	 */
 	export: <const TInclude extends IncludeField<TCollection> = never>(
@@ -84,7 +84,7 @@ export interface CollectionDocuments<TCollection extends Collection> {
 }
 
 /**
- * Needs an api key with the actions of the methods it calls, like `collections:create` and `documents:import`. Services
+ * Needs an API key with the actions of the methods it calls, like `collections:create` and `documents:import`. Services
  * depend on the parts they use, so that tests can pass a fake.
  */
 export interface TypesenseIndexClient {
@@ -97,7 +97,7 @@ export interface TypesenseIndexClient {
 		/** Throws a `TypesenseConflictError` when a collection with the name exists. */
 		create: (collection: Collection, options?: CollectionNameOptions) => Promise<void>;
 		retrieve: (name: string) => Promise<CollectionInfo | null>;
-		/** The collections that the api key has access to. */
+		/** The collections that the API key has access to. */
 		list: () => Promise<Array<CollectionInfo>>;
 		delete: (name: string) => Promise<void>;
 	};
@@ -178,7 +178,7 @@ function getId(document: unknown): string | undefined {
 }
 
 /**
- * Serializes documents, and validates what searches will read, which is the json, without `undefined` and with `null` for
+ * Serializes documents, and validates what searches will read, which is the JSON, without `undefined` and with `null` for
  * `NaN`. Sends the input of the schema, not its output, which searches transform.
  */
 function serializeDocuments(
