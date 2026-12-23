@@ -1004,6 +1004,23 @@ const maxMultiSearches = 50;
 
 const multiSearchErrorSchema = v.object({ code: v.number(), error: v.string() });
 
+/** The error of a request with the status of the search. Its `cause` tells which search failed. */
+function createSearchError(
+	url: URL,
+	search: string,
+	{ code, error }: v.InferOutput<typeof multiSearchErrorSchema>,
+): HttpError {
+	const body = JSON.stringify({ message: error });
+
+	return new HttpError({
+		body,
+		cause: new Error(`${search} failed with ${String(code)}: ${error}`),
+		method: "POST",
+		response: new Response(body, { status: code }),
+		url: url.href,
+	});
+}
+
 const multiSearchResponseSchema = v.object({ results: v.array(v.unknown()) });
 
 const unionSearchResponseSchema = v.union([
@@ -1123,14 +1140,7 @@ export function createTypesenseSearchClient(options: ClientOptions): TypesenseSe
 
 		/** Responds with 200, and the error in the result, which callers get like that of a short search. */
 		if (v.is(multiSearchErrorSchema, result)) {
-			const body = JSON.stringify({ message: result.error });
-
-			throw new HttpError({
-				body,
-				method: "POST",
-				response: new Response(body, { status: result.code }),
-				url: url.href,
-			});
+			throw createSearchError(url, `The search of "${name}"`, result);
 		}
 
 		return { data: result, method: "POST", url };
@@ -1229,9 +1239,7 @@ export function createTypesenseSearchClient(options: ClientOptions): TypesenseSe
 					throw new CollectionNotFoundError(name, { cause: result });
 				}
 
-				throw new Error(
-					`Search ${String(index)} of "${name}" failed with ${String(result.code)}: ${result.error}`,
-				);
+				throw createSearchError(url, `Search ${String(index)} of "${name}"`, result);
 			}
 
 			return parseResponseWith({ method: "POST", url }, () =>
@@ -1283,7 +1291,7 @@ export function createTypesenseSearchClient(options: ClientOptions): TypesenseSe
 				);
 			}
 
-			throw new Error(`The union search failed with ${String(data.code)}: ${data.error}`);
+			throw createSearchError(url, "The union search", data);
 		}
 
 		const parsers = requests.map(({ collection, params: searchParams }) =>

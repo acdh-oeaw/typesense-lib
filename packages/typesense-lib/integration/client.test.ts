@@ -8,6 +8,7 @@ import {
 	createTypesenseIndexClient,
 	createTypesenseSearchClient,
 	defineCollection,
+	defineSearch,
 	HttpError,
 	indexDocuments,
 	isTypesenseHealthy,
@@ -166,6 +167,26 @@ test("replaces the documents, and only deletes the previous collection", async (
 
 	const result = await search.collection(collection).search({ q: "*", queryBy: ["title"] });
 	expect(result.found).toBe(1);
+});
+
+test("throws an `HttpError` for each kind of search that Typesense rejects", async () => {
+	const invalid = defineSearch(collection, {
+		q: "*",
+		queryBy: ["title"],
+		filterBy: (f) => f.raw("missing:=1"),
+	});
+	const errors: Array<unknown> = await Promise.all(
+		[
+			search.collection(collection).search(invalid.params),
+			search.multiSearch([invalid]),
+			search.unionSearch([invalid]),
+		].map((promise) => promise.catch((error: unknown) => error)),
+	);
+
+	for (const error of errors) {
+		expect(error).toBeInstanceOf(HttpError);
+		expect(error).toMatchObject({ status: 400 });
+	}
 });
 
 test("exports documents, and searches a collection by its name", async () => {

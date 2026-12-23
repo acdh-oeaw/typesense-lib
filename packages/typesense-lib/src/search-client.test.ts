@@ -739,6 +739,7 @@ describe("multiSearch", () => {
 		const { fetch } = createFakeFetch([
 			json({ results: [response, { code: 404, error: "Collection not found" }] }),
 			json({ results: [{ code: 400, error: "Parameter `q` is required." }] }),
+			json({ code: 400, error: "Parameter `q` is required." }),
 		]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
@@ -753,7 +754,19 @@ describe("multiSearch", () => {
 			.catch((error: unknown) => error);
 
 		expect(missing).toBeInstanceOf(CollectionNotFoundError);
-		expect((invalid as Error).message).toContain("failed with 400");
+		expect(invalid).toBeInstanceOf(HttpError);
+		expect(invalid).toMatchObject({
+			status: 400,
+			body: expect.stringContaining("is required"),
+			cause: { message: 'Search 0 of "places" failed with 400: Parameter `q` is required.' },
+		});
+
+		const invalidUnion: unknown = await client
+			.unionSearch([defineSearch(collection, { q: "", queryBy: ["title"] })])
+			.catch((error: unknown) => error);
+
+		expect(invalidUnion).toBeInstanceOf(HttpError);
+		expect(invalidUnion).toMatchObject({ status: 400 });
 	});
 });
 

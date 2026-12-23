@@ -199,7 +199,7 @@ Errors:
 - `TypesenseImportError`: has the `failures` by document id.
 - `RequestError` is the base of `HttpError`, `TimeoutError`, `NetworkError`, `ValidationError` and others.
   `isServiceUnavailableError()` tells whether trying again later may help.
-- A search that fails in `multiSearch()` or `unionSearch()` throws a plain `Error`, unless its collection is missing.
+- When a search in `multiSearch()` fails, all of them throw. The `cause` of the `HttpError` tells which one failed.
 
 ## Not supported
 
