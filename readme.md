@@ -34,7 +34,7 @@ bun run types:check   # bun check - the example app needs a build of packages/ty
 bun run validate      # format:check + lint:check + build + types:check + test
 ```
 
-The [validate workflow](.github/workflows/validate.yml) runs `bun run validate` and the integration tests on every pull
+The [validate workflow](.github/workflows/validate.yaml) runs `bun run validate` and the integration tests on every pull
 request.
 
 ### Typesense
@@ -65,6 +65,6 @@ bun run changeset:version   # apply changesets: bump versions, write CHANGELOG.m
 bun run changeset:publish   # build and publish to npm (uses npm publish under the hood)
 ```
 
-On every push to `main`, the [release workflow](.github/workflows/release.yml) either opens/updates
+On every push to `main`, the [release workflow](.github/workflows/release.yaml) either opens/updates
 a "version packages" pull request (when there are pending changesets), or – once that pull request
 is merged – publishes to npm via trusted publishing and creates GitHub releases.
