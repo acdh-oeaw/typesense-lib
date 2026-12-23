@@ -19,7 +19,7 @@
     },
     "packages/typesense-lib": {
       "name": "@acdh-oeaw/typesense-lib",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "devDependencies": {
         "valibot": "^1.6.0",
       },
