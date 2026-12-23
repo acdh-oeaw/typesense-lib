@@ -11,6 +11,7 @@ export {
 export {
 	type Collection,
 	type CollectionMetadata,
+	type CollectionNameOptions,
 	type CollectionOf,
 	type CollectionOptions,
 	defineCollection,
@@ -35,6 +36,7 @@ export {
 	type SortField,
 	type StringField,
 	type TopLevelField,
+	type ValueOfField,
 } from "./collection.ts";
 export {
 	CollectionNotFoundError,
@@ -64,8 +66,10 @@ export type { HighlightSegment } from "./highlight.ts";
 export type { ClientOptions } from "./http.ts";
 export {
 	type Alias,
+	type CollectionDocuments,
 	type CollectionInfo,
 	createTypesenseIndexClient,
+	type ExportOptions,
 	type ImportOptions,
 	type TypesenseIndexClient,
 } from "./index-client.ts";
@@ -82,6 +86,7 @@ export {
 } from "./request/errors.ts";
 export type { Fetch } from "./request/request.ts";
 export {
+	type CollectionSearch,
 	createTypesenseSearchClient,
 	defineSearch,
 	type FacetedSearchParams,

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import * as v from "valibot";
 
-import { AbortError, HttpError } from "./request/errors.ts";
+import { AbortError, HttpError, TimeoutError, ValidationError } from "./request/errors.ts";
 import { defineCollection } from "./collection.ts";
 import { CollectionNotFoundError } from "./errors.ts";
 import { createFakeFetch, json } from "./fake-fetch.ts";
@@ -10,6 +10,7 @@ import { highlightEndTag as end, highlightStartTag as start } from "./highlight.
 import { createTypesenseSearchClient, defineSearch } from "./search-client.ts";
 
 const collection = defineCollection({
+	name: "places",
 	documentSchema: v.object({
 		id: v.string(),
 		title: v.string(),
@@ -53,10 +54,8 @@ describe("search", () => {
 		const { fetch, calls } = createFakeFetch([json(response), json(response)]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
-		await client.search(collection, "places", { q: "danube", queryBy: [{ field: "title" }] });
-		await client.search(
-			collection,
-			"places",
+		await client.collection(collection).search({ q: "danube", queryBy: [{ field: "title" }] });
+		await client.collection(collection).search(
 			{
 				q: "danube",
 				queryBy: [
@@ -99,7 +98,7 @@ describe("search", () => {
 		const { fetch, calls } = createFakeFetch([json(response)]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
-		await client.search(collection, "places", {
+		await client.collection(collection).search({
 			q: "danube",
 			queryBy: ["title", "tags"],
 			filterBy: (f) => f.and(f.in("tags", ["city"]), f.range("year", { gte: 1900 })),
@@ -138,6 +137,7 @@ describe("search", () => {
 
 	test("sends the options of the queried fields as lists, with defaults for fields without them", async () => {
 		const codes = defineCollection({
+			name: "codes",
 			documentSchema: v.object({
 				id: v.string(),
 				title: v.string(),
@@ -152,7 +152,7 @@ describe("search", () => {
 		]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
-		await client.search(codes, "codes", {
+		await client.collection(codes).search({
 			q: "vien",
 			queryBy: [
 				"title",
@@ -160,7 +160,7 @@ describe("search", () => {
 				{ field: "code", infix: "fallback" },
 			],
 		});
-		await client.search(codes, "codes", {
+		await client.collection(codes).search({
 			q: "vien",
 			queryBy: [
 				{ field: "title", weight: 2 },
@@ -184,10 +184,12 @@ describe("search", () => {
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
 		const partial: unknown = await client
-			.search(collection, "places", { q: "*", queryBy: [{ field: "title", weight: 2 }, "tags"] })
+			.collection(collection)
+			.search({ q: "*", queryBy: [{ field: "title", weight: 2 }, "tags"] })
 			.catch((error: unknown) => error);
 		const fraction: unknown = await client
-			.search(collection, "places", { q: "*", queryBy: [{ field: "title", weight: 1.5 }] })
+			.collection(collection)
+			.search({ q: "*", queryBy: [{ field: "title", weight: 1.5 }] })
 			.catch((error: unknown) => error);
 
 		expect(partial).toBeInstanceOf(TypeError);
@@ -200,7 +202,7 @@ describe("search", () => {
 		]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
-		const result = await client.search(collection, "places", {
+		const result = await client.collection(collection).search({
 			q: "*",
 			queryBy: ["title"],
 			pinnedHits: [
@@ -223,7 +225,8 @@ describe("search", () => {
 			hiddenHits?: Array<string>;
 		}) =>
 			client
-				.search(collection, "places", { q: "*", queryBy: ["title"], ...params })
+				.collection(collection)
+				.search({ q: "*", queryBy: ["title"], ...params })
 				.catch((error: unknown) => error);
 
 		const reasons = await Promise.all([
@@ -242,7 +245,7 @@ describe("search", () => {
 		const { fetch, calls } = createFakeFetch([json({ ...response, hits: [] })]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
-		await client.search(collection, "places", { q: "*", queryBy: ["title"] });
+		await client.collection(collection).search({ q: "*", queryBy: ["title"] });
 
 		expect(calls[0]!.url.searchParams.get("highlight_fields")).toBe("none");
 		expect(calls[0]!.url.searchParams.has("filter_by")).toBe(false);
@@ -252,7 +255,7 @@ describe("search", () => {
 		const { fetch } = createFakeFetch([json(response)]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
-		const result = await client.search(collection, "places", {
+		const result = await client.collection(collection).search({
 			q: "danube",
 			queryBy: ["title", "tags"],
 			facetBy: ["tags", "year"],
@@ -286,6 +289,7 @@ describe("search", () => {
 
 	test("returns highlights in the shape of the document, with an entry for each item of an array", async () => {
 		const persons = defineCollection({
+			name: "persons",
 			documentSchema: v.object({
 				id: v.string(),
 				persons: v.array(v.object({ name: v.optional(v.string()), hobbies: v.array(v.string()) })),
@@ -314,7 +318,7 @@ describe("search", () => {
 		]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
-		const result = await client.search(persons, "persons", {
+		const result = await client.collection(persons).search({
 			q: "ada",
 			queryBy: ["persons.name", "persons.hobbies"],
 			highlightFields: ["persons.name", "persons.hobbies"],
@@ -337,7 +341,7 @@ describe("search", () => {
 		]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
-		const result = await client.search(collection, "places", {
+		const result = await client.collection(collection).search({
 			q: "*",
 			queryBy: ["title"],
 			sortBy: [{ field: "location", from: [48.2, 16.4], order: "asc" }],
@@ -366,7 +370,7 @@ describe("search", () => {
 		]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
-		const result = await client.search(collection, "places", {
+		const result = await client.collection(collection).search({
 			q: "*",
 			queryBy: ["title"],
 			facetBy: [
@@ -409,7 +413,7 @@ describe("search", () => {
 		]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
-		const result = await client.search(collection, "places", {
+		const result = await client.collection(collection).search({
 			q: "*",
 			queryBy: ["tags"],
 			excludeFields: ["title"],
@@ -435,7 +439,7 @@ describe("search", () => {
 		]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
-		const result = await client.search(collection, "places", {
+		const result = await client.collection(collection).search({
 			q: "*",
 			queryBy: ["title"],
 			facetBy: [
@@ -462,13 +466,13 @@ describe("search", () => {
 		]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
-		await client.search(collection, "places", {
+		await client.collection(collection).search({
 			q: "*",
 			queryBy: ["title"],
 			facetBy: ["tags"],
 			facetQuery: { field: "tags", prefix: "Kammerdiener (Kai" },
 		});
-		await client.search(collection, "places", {
+		await client.collection(collection).search({
 			q: "*",
 			queryBy: ["title"],
 			facetBy: ["tags"],
@@ -485,7 +489,7 @@ describe("search", () => {
 		]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
-		const result = await client.search(collection, "places", {
+		const result = await client.collection(collection).search({
 			q: "*",
 			queryBy: ["title"],
 			includeFields: ["year"],
@@ -500,9 +504,11 @@ describe("search", () => {
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
 		const reason: unknown = await client
-			.search(collection, "places", {
+			.collection(collection)
+			.search({
 				q: "*",
 				queryBy: ["title"],
+				// @ts-expect-error -- also rejected by the types
 				includeFields: ["year"],
 				excludeFields: ["tags"],
 			})
@@ -519,10 +525,103 @@ describe("search", () => {
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
 		const reason: unknown = await client
-			.search(collection, "places", { q: "*", queryBy: ["title"] })
+			.collection(collection)
+			.search({ q: "*", queryBy: ["title"] })
 			.catch((error: unknown) => error);
 
-		expect(reason).toBeInstanceOf(v.ValiError);
+		expect(reason).toBeInstanceOf(ValidationError);
+		expect((reason as ValidationError).issues).toHaveLength(2);
+		expect((reason as ValidationError).cause).toBeInstanceOf(v.ValiError);
+
+		const multi = createFakeFetch([json({ results: [{ ...response, hits: [{ document: {} }] }] })]);
+		const multiReason: unknown = await createTypesenseSearchClient({
+			url: "http://typesense",
+			apiKey: "key",
+			fetch: multi.fetch,
+		})
+			.multiSearch([defineSearch(collection, { q: "*", queryBy: ["title"] })])
+			.catch((error: unknown) => error);
+
+		expect(multiReason).toBeInstanceOf(ValidationError);
+	});
+
+	test("searches the collection of its definition, or the one with the name of the options", async () => {
+		const results = json({ results: [response, response] });
+		const { fetch, calls } = createFakeFetch([json(response), json(response), results]);
+		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
+		const params = { q: "*", queryBy: ["title"] } as const;
+
+		await client.collection(collection).search(params);
+		await client.collection(collection, { name: "places-development" }).search(params);
+		await client.multiSearch([
+			defineSearch(collection, params),
+			defineSearch(collection, params, { name: "places-development" }),
+		]);
+
+		expect(calls[0]!.url.pathname).toBe("/collections/places/documents/search");
+		expect(calls[1]!.url.pathname).toBe("/collections/places-development/documents/search");
+		expect(JSON.parse(calls[2]!.body!)).toMatchObject({
+			searches: [{ collection: "places" }, { collection: "places-development" }],
+		});
+	});
+
+	test("keeps the path of the url", async () => {
+		for (const url of ["http://example.com/typesense", "http://example.com/typesense/"]) {
+			const { fetch, calls } = createFakeFetch([json(response)]);
+			const client = createTypesenseSearchClient({ url, apiKey: "key", fetch });
+
+			await client.collection(collection).search({ q: "*", queryBy: ["title"] });
+
+			expect(calls[0]!.url.pathname).toBe("/typesense/collections/places/documents/search");
+		}
+	});
+
+	test("includes and excludes fields of a document schema with checks", async () => {
+		const documentSchema = v.object({ id: v.string(), title: v.string(), body: v.string() });
+		const checked = defineCollection({
+			name: "places",
+			documentSchema: v.pipe(
+				documentSchema,
+				v.check(({ title, body }) => title !== body),
+			),
+			fields: { title: {} },
+		});
+		const hits = [{ document: { id: "1", title: "Vienna" } }];
+		const { fetch } = createFakeFetch([json({ ...response, hits }), json({ ...response, hits })]);
+		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
+		const params = { q: "*", queryBy: ["title"] } as const;
+
+		const included = await client.collection(checked).search({
+			...params,
+			includeFields: ["title"],
+		});
+		const excluded = await client.collection(checked).search({
+			...params,
+			excludeFields: ["body"],
+		});
+
+		expect(included.hits[0]?.document).toStrictEqual({ id: "1", title: "Vienna" });
+		expect(excluded.hits[0]?.document).toStrictEqual({ id: "1", title: "Vienna" });
+
+		const transformed = defineCollection({
+			name: "places",
+			documentSchema: v.pipe(
+				documentSchema,
+				v.transform((value) => value),
+			),
+			fields: { title: {} },
+		});
+		const transformedFetch = createFakeFetch([json({ ...response, hits })]);
+		const reason: unknown = await createTypesenseSearchClient({
+			url: "http://typesense",
+			apiKey: "key",
+			fetch: transformedFetch.fetch,
+		})
+			.collection(transformed)
+			.search({ ...params, includeFields: ["title"] })
+			.catch((error: unknown) => error);
+
+		expect(reason).toBeInstanceOf(TypeError);
 	});
 
 	test("throws a `CollectionNotFoundError` for a missing collection, but not for a missing field", async () => {
@@ -535,15 +634,75 @@ describe("search", () => {
 		const params = { q: "*", queryBy: ["title"] } as const;
 
 		const missingCollection: unknown = await client
-			.search(collection, "places", params)
+			.collection(collection)
+			.search(params)
 			.catch((error: unknown) => error);
 		const missingField: unknown = await client
-			.search(collection, "places", params)
+			.collection(collection)
+			.search(params)
 			.catch((error: unknown) => error);
 
 		expect(missingCollection).toBeInstanceOf(CollectionNotFoundError);
 		expect(missingField).toBeInstanceOf(HttpError);
 		expect(missingField).not.toBeInstanceOf(CollectionNotFoundError);
+	});
+});
+
+describe("searches that are too long for a url", () => {
+	const ids = Array.from({ length: 500 }, (_, index) => `document-${String(index)}`);
+
+	test("are sent in the body of a multi search", async () => {
+		const grouped = { found: 0, found_docs: 0, out_of: 3, page: 1, grouped_hits: [] };
+		const { fetch, calls } = createFakeFetch([
+			json({ results: [response] }),
+			json({ results: [grouped] }),
+		]);
+		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
+
+		const result = await client.collection(collection).search({
+			q: "*",
+			queryBy: ["title"],
+			filterBy: (f) => f.in("id", ids),
+		});
+		const groupedResult = await client.collection(collection).groupedSearch({
+			q: "*",
+			queryBy: ["title"],
+			filterBy: (f) => f.in("id", ids),
+			groupBy: ["tags"],
+		});
+
+		expect(result.hits[0]?.document).toStrictEqual(document);
+		expect(groupedResult.groups).toStrictEqual([]);
+		expect(calls.map(({ method, url }) => [method, url.pathname, url.search])).toStrictEqual([
+			["POST", "/multi_search", ""],
+			["POST", "/multi_search", ""],
+		]);
+		expect(JSON.parse(calls[1]!.body!)).toMatchObject({
+			searches: [{ collection: "places", group_by: "tags" }],
+		});
+	});
+
+	test("throw the same errors as short ones", async () => {
+		const { fetch } = createFakeFetch([
+			json({ results: [{ code: 404, error: "Collection not found" }] }),
+			json({ results: [{ code: 400, error: "Invalid filter" }] }),
+		]);
+		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
+		const search = () =>
+			client
+				.collection(collection)
+				.search({
+					q: "*",
+					queryBy: ["title"],
+					filterBy: (f) => f.in("id", ids),
+				})
+				.catch((error: unknown) => error);
+
+		expect(await search()).toBeInstanceOf(CollectionNotFoundError);
+
+		const reason = await search();
+		expect(reason).toBeInstanceOf(HttpError);
+		expect(reason).toMatchObject({ status: 400, body: expect.stringContaining("Invalid filter") });
 	});
 });
 
@@ -555,8 +714,8 @@ describe("multiSearch", () => {
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
 		const [first, second] = await client.multiSearch([
-			defineSearch(collection, "places", { q: "danube", queryBy: ["title"] }),
-			defineSearch(collection, "places", {
+			defineSearch(collection, { q: "danube", queryBy: ["title"] }),
+			defineSearch(collection, {
 				q: "*",
 				queryBy: ["title"],
 				facetBy: ["tags"],
@@ -585,12 +744,12 @@ describe("multiSearch", () => {
 
 		const missing: unknown = await client
 			.multiSearch([
-				defineSearch(collection, "places", { q: "*", queryBy: ["title"] }),
-				defineSearch(collection, "missing", { q: "*", queryBy: ["title"] }),
+				defineSearch(collection, { q: "*", queryBy: ["title"] }),
+				defineSearch(collection, { q: "*", queryBy: ["title"] }, { name: "missing" }),
 			])
 			.catch((error: unknown) => error);
 		const invalid: unknown = await client
-			.multiSearch([defineSearch(collection, "places", { q: "", queryBy: ["title"] })])
+			.multiSearch([defineSearch(collection, { q: "", queryBy: ["title"] })])
 			.catch((error: unknown) => error);
 
 		expect(missing).toBeInstanceOf(CollectionNotFoundError);
@@ -624,7 +783,7 @@ describe("facetedSearch", () => {
 		]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
-		const result = await client.facetedSearch(collection, "places", {
+		const result = await client.collection(collection).facetedSearch({
 			q: "danube",
 			queryBy: ["title"],
 			filterBy: (f) => f.eq("title", "Vienna"),
@@ -669,7 +828,7 @@ describe("facetedSearch", () => {
 		]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
-		await client.facetedSearch(collection, "places", {
+		await client.collection(collection).facetedSearch({
 			q: "*",
 			queryBy: ["title"],
 			facets: { tags: { mode: "or" }, year: { ranges: { old: { lt: 1900 }, new: { gte: 1900 } } } },
@@ -705,7 +864,7 @@ describe("groupedSearch", () => {
 		]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
-		const result = await client.groupedSearch(collection, "places", {
+		const result = await client.collection(collection).groupedSearch({
 			q: "*",
 			queryBy: ["title"],
 			groupBy: ["year"],
@@ -728,7 +887,8 @@ describe("groupedSearch", () => {
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
 		const reason: unknown = await client
-			.groupedSearch(collection, "places", {
+			.collection(collection)
+			.groupedSearch({
 				q: "*",
 				queryBy: ["title"],
 				groupBy: ["year"],
@@ -748,7 +908,7 @@ describe("facetedSearch with selected values outside the most frequent ones", ()
 		]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
-		const result = await client.facetedSearch(collection, "places", {
+		const result = await client.collection(collection).facetedSearch({
 			q: "*",
 			queryBy: ["title"],
 			facets: {
@@ -768,13 +928,33 @@ describe("facetedSearch with selected values outside the most frequent ones", ()
 		]);
 	});
 
+	test("counts many of them in batches, and each only once", async () => {
+		const selected = Array.from({ length: 60 }, (_, index) => `tag-${String(index)}`);
+		const count = { ...response, found: 3, hits: [] };
+		const { fetch, calls } = createFakeFetch([
+			json({ results: [facetResponse("tags", []), facetResponse("tags", ["city"])] }),
+			json({ results: Array.from({ length: 50 }, () => count) }),
+			json({ results: Array.from({ length: 10 }, () => count) }),
+		]);
+		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
+
+		const result = await client.collection(collection).facetedSearch({
+			q: "*",
+			queryBy: ["title"],
+			facets: { tags: { mode: "or", selected: [...selected, "tag-0"] } },
+		});
+
+		expect(calls).toHaveLength(3);
+		expect(result.facets.tags.map(({ value }) => value)).toStrictEqual(["city", ...selected]);
+	});
+
 	test("needs no further request when they are all counted", async () => {
 		const { fetch, calls } = createFakeFetch([
 			json({ results: [facetResponse("tags", ["city"]), facetResponse("tags", ["art", "city"])] }),
 		]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
-		await client.facetedSearch(collection, "places", {
+		await client.collection(collection).facetedSearch({
 			q: "*",
 			queryBy: ["title"],
 			facets: { tags: { mode: "or", selected: ["city"] } },
@@ -792,8 +972,8 @@ describe("getDocument", () => {
 		]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
-		const found = await client.getDocument(collection, "places", "1");
-		const missing = await client.getDocument(collection, "places", "a,b");
+		const found = await client.collection(collection).getDocument("1");
+		const missing = await client.collection(collection).getDocument("a,b");
 
 		expect(found).toStrictEqual(document);
 		expect(missing).toBeNull();
@@ -810,7 +990,7 @@ describe("facetedSearch with a facet query", () => {
 		]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
-		const result = await client.facetedSearch(collection, "places", {
+		const result = await client.collection(collection).facetedSearch({
 			q: "*",
 			queryBy: ["title"],
 			facets: { tags: { mode: "or", selected: ["art"] } },
@@ -831,14 +1011,14 @@ describe("facetedSearch with a facet query", () => {
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
 		/** Counted by its own search, without its own selection. */
-		await client.facetedSearch(collection, "places", {
+		await client.collection(collection).facetedSearch({
 			q: "*",
 			queryBy: ["title"],
 			facets: { tags: { mode: "or", selected: ["city"] } },
 			facetQuery: { field: "tags", prefix: "ci" },
 		});
 		/** Counted by the main search. */
-		await client.facetedSearch(collection, "places", {
+		await client.collection(collection).facetedSearch({
 			q: "*",
 			queryBy: ["title"],
 			facets: { tags: { mode: "or" } },
@@ -856,6 +1036,43 @@ describe("facetedSearch with a facet query", () => {
 });
 
 describe("search options", () => {
+	test("retries all kinds of searches, which only read", async () => {
+		const unavailable = () => new Response(null, { status: 503, headers: { "retry-after": "0" } });
+		const params = { q: "*", queryBy: ["title"] } as const;
+		const { fetch, calls } = createFakeFetch([
+			unavailable(),
+			json({ results: [response] }),
+			unavailable(),
+			json({ found: 0, out_of: 0, page: 1, hits: [] }),
+		]);
+		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
+
+		await client.multiSearch([defineSearch(collection, params)]);
+		await client.unionSearch([defineSearch(collection, params)]);
+
+		expect(calls).toHaveLength(4);
+	});
+
+	test("times out after the `timeout` of the options", async () => {
+		const client = createTypesenseSearchClient({
+			url: "http://typesense",
+			apiKey: "key",
+			fetch: (_input, init) =>
+				new Promise((_resolve, reject) => {
+					init!.signal!.addEventListener("abort", () => {
+						reject(init!.signal!.reason as Error);
+					});
+				}),
+		});
+
+		const reason: unknown = await client
+			.collection(collection)
+			.search({ q: "*", queryBy: ["title"] }, { timeout: 10 })
+			.catch((error: unknown) => error);
+
+		expect(reason).toBeInstanceOf(TimeoutError);
+	});
+
 	test("aborts searches with the signal, also those of a faceted search", async () => {
 		const { fetch } = createFakeFetch([json(response), json({ results: [response] })]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
@@ -863,12 +1080,12 @@ describe("search options", () => {
 		controller.abort();
 
 		const searched: unknown = await client
-			.search(collection, "places", { q: "*", queryBy: ["title"] }, { signal: controller.signal })
+			.collection(collection)
+			.search({ q: "*", queryBy: ["title"] }, { signal: controller.signal })
 			.catch((error: unknown) => error);
 		const faceted: unknown = await client
+			.collection(collection)
 			.facetedSearch(
-				collection,
-				"places",
 				{ q: "*", queryBy: ["title"], facets: { tags: { mode: "or" } } },
 				{ signal: controller.signal },
 			)
@@ -882,6 +1099,7 @@ describe("search options", () => {
 
 describe("unionSearch", () => {
 	const people = defineCollection({
+		name: "people",
 		documentSchema: v.object({
 			id: v.string(),
 			name: v.string(),
@@ -890,8 +1108,9 @@ describe("unionSearch", () => {
 		fields: { name: {}, born: { type: "int32" } },
 	});
 	const places = defineCollection({
+		name: "places",
 		documentSchema: v.object({ id: v.string(), title: v.string(), year: v.optional(v.number()) }),
-		fields: { title: {}, year: {} },
+		fields: { title: {}, year: { type: "float" } },
 	});
 
 	test("ranks the hits of several searches together, and parses each with its collection", async () => {
@@ -910,12 +1129,12 @@ describe("unionSearch", () => {
 
 		const result = await client.unionSearch(
 			[
-				defineSearch(collection, "places", {
+				defineSearch(collection, {
 					q: "vienna",
 					queryBy: ["title"],
 					highlightFields: ["title"],
 				}),
-				defineSearch(people, "people", { q: "vienna", queryBy: ["name"] }),
+				defineSearch(people, { q: "vienna", queryBy: ["name"] }),
 			],
 			{ page: 2, perPage: 10 },
 		);
@@ -946,12 +1165,12 @@ describe("unionSearch", () => {
 
 		const reason: unknown = await client
 			.unionSearch([
-				defineSearch(people, "people", {
+				defineSearch(people, {
 					q: "*",
 					queryBy: ["name"],
 					sortBy: [{ field: "born", order: "asc" }],
 				}),
-				defineSearch(places, "places", {
+				defineSearch(places, {
 					q: "*",
 					queryBy: ["title"],
 					sortBy: [{ field: "year", order: "asc" }],
@@ -971,12 +1190,12 @@ describe("unionSearch", () => {
 
 		const mixed: unknown = await client
 			.unionSearch([
-				defineSearch(people, "people", { q: "*", queryBy: ["name"] }),
-				defineSearch(places, "places", { q: "vienna", queryBy: ["title"] }),
+				defineSearch(people, { q: "*", queryBy: ["name"] }),
+				defineSearch(places, { q: "vienna", queryBy: ["title"] }),
 			])
 			.catch((error: unknown) => error);
 		const paged: unknown = await client
-			.unionSearch([defineSearch(people, "people", { q: "*", queryBy: ["name"], perPage: 5 })])
+			.unionSearch([defineSearch(people, { q: "*", queryBy: ["name"], perPage: 5 })])
 			.catch((error: unknown) => error);
 
 		for (const reason of [mixed, paged]) {
@@ -993,8 +1212,8 @@ describe("unionSearch", () => {
 
 		const reason: unknown = await client
 			.unionSearch([
-				defineSearch(places, "places", { q: "*", queryBy: ["title"] }),
-				defineSearch(people, "people", { q: "*", queryBy: ["name"] }),
+				defineSearch(places, { q: "*", queryBy: ["title"] }),
+				defineSearch(people, { q: "*", queryBy: ["name"] }),
 			])
 			.catch((error: unknown) => error);
 
@@ -1024,7 +1243,7 @@ describe("highlights and ranking", () => {
 		]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
-		const result = await client.search(collection, "places", {
+		const result = await client.collection(collection).search({
 			q: "vienna",
 			queryBy: ["title", "tags"],
 			highlightFields: [{ field: "title", full: true }, "tags"],
@@ -1055,7 +1274,7 @@ describe("highlights and ranking", () => {
 		]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
 
-		await client.facetedSearch(collection, "places", {
+		await client.collection(collection).facetedSearch({
 			q: "vienna danube",
 			queryBy: ["title"],
 			dropTokensThreshold: 0,

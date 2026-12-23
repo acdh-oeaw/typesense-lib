@@ -1,14 +1,13 @@
 import { defineCollection, type DocumentInputOf } from "@acdh-oeaw/typesense-lib";
 import * as v from "valibot";
 
-export const alias = "typesense-lib-example";
-
 export const typesense: { url: string; apiKey: string } = {
 	url: process.env.TYPESENSE_URL ?? "http://localhost:8108",
 	apiKey: process.env.TYPESENSE_API_KEY ?? "typesense",
 };
 
 export const lettersCollection = defineCollection({
+	name: "typesense-lib-example",
 	documentSchema: v.object({
 		id: v.string(),
 		title: v.string(),

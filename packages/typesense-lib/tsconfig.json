@@ -4,7 +4,9 @@
 		"composite": false,
 		"lib": ["DOM", "DOM.Iterable", "ESNext"],
 		/** Schemas are inferred by design, so their types cannot be annotated. */
-		"isolatedDeclarations": false
+		"isolatedDeclarations": false,
+		/** For the examples of `AGENTS.md`, which import the package like its users. */
+		"paths": { "@acdh-oeaw/typesense-lib": ["./src/index.ts"] }
 	},
 	"include": ["src", "integration"]
 }

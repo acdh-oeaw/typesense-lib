@@ -1,8 +1,11 @@
 import * as v from "valibot";
 
+import { requestLines } from "./request/lines.ts";
 import { request } from "./request/request.ts";
 import {
 	type Collection,
+	type CollectionMetadata,
+	type CollectionNameOptions,
 	type DocumentInputOf,
 	type FieldSelection,
 	getCollectionSchema,
@@ -10,7 +13,13 @@ import {
 	type IncludeField,
 	selectDocumentSchema,
 } from "./collection.ts";
-import { type ImportFailure, isNotFound, mapErrors, TypesenseImportError } from "./errors.ts";
+import {
+	type ImportFailure,
+	isNotFound,
+	mapErrors,
+	parseResponseWith,
+	TypesenseImportError,
+} from "./errors.ts";
 import { buildFilter, type Condition, type FilterBuilder } from "./filter.ts";
 import { type ClientOptions, createEndpoint, createHeaders, segment } from "./http.ts";
 
@@ -18,6 +27,8 @@ export interface CollectionInfo {
 	name: string;
 	numDocuments: number;
 	createdAt: Date;
+	/** The `metadata` of its definition, which is empty without any. */
+	metadata: CollectionMetadata;
 }
 
 export interface Alias {
@@ -30,6 +41,46 @@ export interface ImportOptions {
 	action?: "create" | "upsert" | undefined;
 	/** Documents for each request. The default is 1000. */
 	batchSize?: number | undefined;
+	/** Milliseconds for each batch, or `false` for no limit. The default is 60 seconds. */
+	timeout?: number | false | undefined;
+}
+
+export interface ExportOptions<TInclude> {
+	/** Top-level fields that documents only contain, and `id`. */
+	includeFields?: ReadonlyArray<TInclude> | undefined;
+	/** Milliseconds to wait for each part of the response, or `false` for no limit. The default is 60 seconds. */
+	timeout?: number | false | undefined;
+}
+
+const defaultBulkTimeout = 60_000;
+
+/** The documents of a collection. */
+export interface CollectionDocuments<TCollection extends Collection> {
+	/**
+	 * Imports the documents in batches, so that large datasets don't need to fit into memory, like from an async
+	 * generator that reads a database. Throws a `TypesenseImportError` after the first batch with failures. Validates the
+	 * documents of a batch with the document schema before sending any of them, because searches would throw for a
+	 * document that doesn't match it.
+	 */
+	import: (
+		documents: Iterable<DocumentInputOf<TCollection>> | AsyncIterable<DocumentInputOf<TCollection>>,
+		options?: ImportOptions,
+	) => Promise<{ count: number }>;
+	/** Throws a `TypesenseImportError` when the document doesn't match the document schema. */
+	upsert: (document: DocumentInputOf<TCollection>) => Promise<void>;
+	delete: (id: string) => Promise<void>;
+	/** Deletes the documents that match the filter, and returns how many. */
+	deleteByFilter: (
+		filterBy: (f: FilterBuilder<TCollection["fields"]>) => Condition,
+	) => Promise<number>;
+	/**
+	 * All documents, validated with the document schema, so with its output. With `includeFields`, only those top-level
+	 * fields and `id`, like the ids for a sitemap. Reads the documents as they are iterated, so that they don't need to
+	 * fit into memory, and throws errors while iterating. `Array.fromAsync()` returns them as an array.
+	 */
+	export: <const TInclude extends IncludeField<TCollection> = never>(
+		options?: ExportOptions<TInclude>,
+	) => AsyncIterable<HitDocument<TCollection, FieldSelection<never, TInclude>>>;
 }
 
 /**
@@ -37,9 +88,14 @@ export interface ImportOptions {
  * depend on the parts they use, so that tests can pass a fake.
  */
 export interface TypesenseIndexClient {
+	/** The documents of the collection, or of another one with the same definition, with the `name` of the options. */
+	collection: <TCollection extends Collection>(
+		collection: TCollection,
+		options?: CollectionNameOptions,
+	) => CollectionDocuments<TCollection>;
 	collections: {
 		/** Throws a `TypesenseConflictError` when a collection with the name exists. */
-		create: (name: string, collection: Collection) => Promise<void>;
+		create: (collection: Collection, options?: CollectionNameOptions) => Promise<void>;
 		retrieve: (name: string) => Promise<CollectionInfo | null>;
 		/** The collections that the api key has access to. */
 		list: () => Promise<Array<CollectionInfo>>;
@@ -53,49 +109,22 @@ export interface TypesenseIndexClient {
 		upsert: (name: string, collectionName: string) => Promise<void>;
 		delete: (name: string) => Promise<void>;
 	};
-	documents: {
-		/**
-		 * Imports the documents in batches, so that large datasets don't need to fit into memory, like from an async
-		 * generator that reads a database. Throws a `TypesenseImportError` after the first batch with failures.
-		 */
-		import: <TCollection extends Collection>(
-			collection: TCollection,
-			name: string,
-			documents:
-				Iterable<DocumentInputOf<TCollection>> | AsyncIterable<DocumentInputOf<TCollection>>,
-			options?: ImportOptions,
-		) => Promise<{ count: number }>;
-		upsert: <TCollection extends Collection>(
-			collection: TCollection,
-			name: string,
-			document: DocumentInputOf<TCollection>,
-		) => Promise<void>;
-		delete: (name: string, id: string) => Promise<void>;
-		/** Deletes the documents that match the filter, and returns how many. */
-		deleteByFilter: <TCollection extends Collection>(
-			collection: TCollection,
-			name: string,
-			filterBy: (f: FilterBuilder<TCollection["fields"]>) => Condition,
-		) => Promise<number>;
-		/**
-		 * All documents, validated with the document schema, so with its output. With `includeFields`, only those top-level
-		 * fields and `id`, like the ids for a sitemap.
-		 */
-		export: <
-			TCollection extends Collection,
-			const TInclude extends IncludeField<TCollection> = never,
-		>(
-			collection: TCollection,
-			name: string,
-			options?: { includeFields?: ReadonlyArray<TInclude> | undefined },
-		) => Promise<Array<HitDocument<TCollection, FieldSelection<never, TInclude>>>>;
-	};
 }
 
 const collectionInfoSchema = v.pipe(
-	v.object({ name: v.string(), num_documents: v.number(), created_at: v.number() }),
-	v.transform(({ name, num_documents, created_at }): CollectionInfo => {
-		return { name, numDocuments: num_documents, createdAt: new Date(created_at * 1000) };
+	v.object({
+		name: v.string(),
+		num_documents: v.number(),
+		created_at: v.number(),
+		metadata: v.optional(v.record(v.string(), v.unknown()), {}),
+	}),
+	v.transform(({ name, num_documents, created_at, metadata }): CollectionInfo => {
+		return {
+			name,
+			numDocuments: num_documents,
+			createdAt: new Date(created_at * 1000),
+			metadata,
+		};
 	}),
 );
 
@@ -139,6 +168,51 @@ function parseLines(text: string): Array<unknown> {
 		.map((line) => JSON.parse(line) as unknown);
 }
 
+function getId(document: unknown): string | undefined {
+	return typeof document === "object" &&
+		document != null &&
+		"id" in document &&
+		typeof document.id === "string"
+		? document.id
+		: undefined;
+}
+
+/**
+ * Serializes documents, and validates what searches will read, which is the json, without `undefined` and with `null` for
+ * `NaN`. Sends the input of the schema, not its output, which searches transform.
+ */
+function serializeDocuments(
+	collection: Collection,
+	name: string,
+	documents: ReadonlyArray<unknown>,
+): Array<string> {
+	const failures: Array<ImportFailure> = [];
+
+	const lines = documents.map((document) => {
+		const line = JSON.stringify(document);
+		const result = v.safeParse(collection.documentSchema, JSON.parse(line));
+
+		if (!result.success) {
+			const error = result.issues
+				.map((issue) => {
+					const path = v.getDotPath(issue);
+
+					return path != null ? `${path}: ${issue.message}` : issue.message;
+				})
+				.join("; ");
+			failures.push({ id: getId(document), error });
+		}
+
+		return line;
+	});
+
+	if (failures.length > 0) {
+		throw new TypesenseImportError(name, failures);
+	}
+
+	return lines;
+}
+
 /** @see {@link https://typesense.org/docs/latest/api/} */
 export function createTypesenseIndexClient(options: ClientOptions): TypesenseIndexClient {
 	const { apiKey, fetch } = options;
@@ -147,28 +221,34 @@ export function createTypesenseIndexClient(options: ClientOptions): TypesenseInd
 	const headers = createHeaders(apiKey);
 
 	async function importBatch(
+		collection: Collection,
 		name: string,
 		documents: ReadonlyArray<unknown>,
-		action: string,
+		{ action, timeout }: { action: string; timeout: number | false },
 	): Promise<void> {
+		const lines = serializeDocuments(collection, name, documents);
+		const url = endpoint(`/collections/${segment(name)}/documents/import`, {
+			action,
+			return_id: true,
+		});
+
 		const { data } = await mapErrors(
-			request(
-				endpoint(`/collections/${segment(name)}/documents/import`, { action, return_id: true }),
-				{
-					method: "post",
-					fetch,
-					headers: { ...headers, "content-type": "text/plain" },
-					body: documents.map((document) => JSON.stringify(document)).join("\n"),
-					responseType: "text",
-					timeout: 60_000,
-				},
-			),
+			request(url, {
+				method: "post",
+				fetch,
+				headers: { ...headers, "content-type": "text/plain" },
+				body: lines.join("\n"),
+				responseType: "text",
+				timeout,
+			}),
 			name,
 		);
 
 		/** Responds with 200 and one result for each document, also when documents fail. */
-		const failures = parseLines(data)
-			.map((line) => v.parse(importResultSchema, line))
+		const results = parseResponseWith({ method: "POST", url }, () =>
+			parseLines(data).map((line) => v.parse(importResultSchema, line)),
+		);
+		const failures = results
 			.filter((result) => !result.success)
 			.map(({ id, error }): ImportFailure => {
 				return { id, error: error ?? "Unknown error" };
@@ -179,9 +259,100 @@ export function createTypesenseIndexClient(options: ClientOptions): TypesenseInd
 		}
 	}
 
+	function getDocuments<TCollection extends Collection>(
+		collection: TCollection,
+		{ name = collection.name }: CollectionNameOptions = {},
+	): CollectionDocuments<TCollection> {
+		return {
+			async import(documents, importOptions = {}) {
+				const { action = "create", batchSize = 1000, timeout = defaultBulkTimeout } = importOptions;
+
+				let count = 0;
+
+				for await (const documentsBatch of batch(documents, batchSize)) {
+					await importBatch(collection, name, documentsBatch, { action, timeout });
+					count += documentsBatch.length;
+				}
+
+				return { count };
+			},
+
+			async upsert(document) {
+				const [line] = serializeDocuments(collection, name, [document]);
+
+				await mapErrors(
+					request(endpoint(`/collections/${segment(name)}/documents`, { action: "upsert" }), {
+						method: "post",
+						fetch,
+						headers: { ...headers, "content-type": "application/json" },
+						body: line,
+						responseType: "void",
+					}),
+					name,
+				);
+			},
+
+			async delete(id) {
+				await mapErrors(
+					request(endpoint(`/collections/${segment(name)}/documents/${segment(id)}`), {
+						method: "delete",
+						fetch,
+						headers,
+						responseType: "void",
+					}),
+					name,
+				);
+			},
+
+			async deleteByFilter(filterBy) {
+				const filter = buildFilter(filterBy);
+
+				/** Typesense requires a filter, and deleting all documents is better done by deleting the collection. */
+				if (filter == null) {
+					throw new Error("Cannot delete documents without a filter.");
+				}
+
+				const { data } = await mapErrors(
+					request(endpoint(`/collections/${segment(name)}/documents`, { filter_by: filter }), {
+						method: "delete",
+						fetch,
+						headers,
+						responseType: "json",
+						schema: v.object({ num_deleted: v.number() }),
+					}),
+					name,
+				);
+
+				return data.num_deleted;
+			},
+
+			async *export<const TInclude extends IncludeField<TCollection> = never>(
+				exportOptions: ExportOptions<TInclude> = {},
+			) {
+				const { includeFields = [], timeout = defaultBulkTimeout } = exportOptions;
+				const documentSchema = selectDocumentSchema(collection, { includeFields });
+				const parameters =
+					includeFields.length > 0
+						? { include_fields: [...new Set(["id", ...includeFields])].join(",") }
+						: {};
+				const url = endpoint(`/collections/${segment(name)}/documents/export`, parameters);
+				const lines = await mapErrors(requestLines(url, { fetch, headers, timeout }), name);
+
+				for await (const line of lines) {
+					/** The types pick the included fields, which the schema validates. */
+					yield parseResponseWith({ method: "GET", url }, () =>
+						v.parse(documentSchema, JSON.parse(line)),
+					) as HitDocument<TCollection, FieldSelection<never, TInclude>>;
+				}
+			},
+		};
+	}
+
 	return {
+		collection: getDocuments,
+
 		collections: {
-			async create(name, collection) {
+			async create(collection, { name = collection.name } = {}) {
 				await mapErrors(
 					request(endpoint("/collections"), {
 						method: "post",
@@ -287,92 +458,6 @@ export function createTypesenseIndexClient(options: ClientOptions): TypesenseInd
 					headers,
 					responseType: "void",
 				});
-			},
-		},
-
-		documents: {
-			async import(_collection, name, documents, importOptions = {}) {
-				const { action = "create", batchSize = 1000 } = importOptions;
-
-				let count = 0;
-
-				for await (const documentsBatch of batch(documents, batchSize)) {
-					await importBatch(name, documentsBatch, action);
-					count += documentsBatch.length;
-				}
-
-				return { count };
-			},
-
-			async upsert(_collection, name, document) {
-				await mapErrors(
-					request(endpoint(`/collections/${segment(name)}/documents`, { action: "upsert" }), {
-						method: "post",
-						fetch,
-						headers,
-						json: document,
-						responseType: "void",
-					}),
-					name,
-				);
-			},
-
-			async delete(name, id) {
-				await mapErrors(
-					request(endpoint(`/collections/${segment(name)}/documents/${segment(id)}`), {
-						method: "delete",
-						fetch,
-						headers,
-						responseType: "void",
-					}),
-					name,
-				);
-			},
-
-			async deleteByFilter(_collection, name, filterBy) {
-				const filter = buildFilter(filterBy);
-
-				/** Typesense requires a filter, and deleting all documents is better done by deleting the collection. */
-				if (filter == null) {
-					throw new Error("Cannot delete documents without a filter.");
-				}
-
-				const { data } = await mapErrors(
-					request(endpoint(`/collections/${segment(name)}/documents`, { filter_by: filter }), {
-						method: "delete",
-						fetch,
-						headers,
-						responseType: "json",
-						schema: v.object({ num_deleted: v.number() }),
-					}),
-					name,
-				);
-
-				return data.num_deleted;
-			},
-
-			async export(collection, name, exportOptions = {}) {
-				const includeFields = exportOptions.includeFields ?? [];
-				const documentSchema = selectDocumentSchema(collection, { includeFields });
-				const parameters =
-					includeFields.length > 0
-						? { include_fields: [...new Set(["id", ...includeFields])].join(",") }
-						: {};
-
-				const { data } = await mapErrors(
-					request(endpoint(`/collections/${segment(name)}/documents/export`, parameters), {
-						fetch,
-						headers,
-						responseType: "text",
-						timeout: 60_000,
-					}),
-					name,
-				);
-
-				/** The types pick the included fields, which the schema validates. */
-				return parseLines(data).map((line) => v.parse(documentSchema, line)) as Array<
-					HitDocument<typeof collection, FieldSelection<never, (typeof includeFields)[number]>>
-				>;
 			},
 		},
 	};

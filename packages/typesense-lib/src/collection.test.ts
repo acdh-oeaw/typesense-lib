@@ -20,19 +20,20 @@ const documentSchema = v.object({
 });
 
 const collection = defineCollection({
+	name: "letters",
 	documentSchema,
 	fields: {
 		title: { sort: true, locale: "de" },
 		kind: { facet: true },
 		tags: { facet: true },
 		year: { type: "int32" },
-		rating: { sort: false },
+		rating: { sort: false, type: "float" },
 		isPublished: {},
 		location: {},
 		"meta.subtitle": {},
 		"persons.name": { facet: true },
 		"persons.hobbies": {},
-		"persons.age": {},
+		"persons.age": { type: "float" },
 	},
 	defaultSortingField: "isPublished",
 	tokenSeparators: ["-"],
@@ -69,6 +70,7 @@ describe("getCollectionSchema", () => {
 
 	test("uses `int64` for integers, and doesn't index nested fields without nested paths", () => {
 		const flat = defineCollection({
+			name: "documents",
 			documentSchema: v.object({ id: v.string(), year: v.pipe(v.number(), v.integer()) }),
 			fields: { year: {} },
 		});
@@ -79,15 +81,169 @@ describe("getCollectionSchema", () => {
 		expect(getCollectionSchema("flat", flat)).not.toHaveProperty("enable_nested_fields");
 	});
 
+	test("finds integers in nested pipes, and safe integers", () => {
+		const integer = v.pipe(v.number(), v.integer());
+		const { fields } = defineCollection({
+			name: "documents",
+			documentSchema: v.object({
+				id: v.string(),
+				nested: v.pipe(integer, v.minValue(0)),
+				safe: v.pipe(v.number(), v.safeInteger()),
+				branded: v.pipe(v.number(), v.brand("Year"), v.integer()),
+				list: v.array(integer),
+			}),
+			fields: { nested: {}, safe: {}, branded: {}, list: {} },
+		});
+
+		expect(Object.values(fields).map(({ type }) => type)).toStrictEqual([
+			"int64",
+			"int64",
+			"int64",
+			"int64[]",
+		]);
+	});
+
+	test("rejects numbers without a type that may not be integers, rather than losing precision", () => {
+		expect(() =>
+			defineCollection({
+				name: "documents",
+				documentSchema: v.object({ id: v.string(), createdAt: v.number() }),
+				fields: { createdAt: {} },
+			}),
+		).toThrow(FieldSchemaError);
+
+		/** Only the output is an integer, but Typesense stores the input. */
+		expect(() =>
+			defineCollection({
+				name: "documents",
+				documentSchema: v.object({
+					id: v.string(),
+					value: v.pipe(v.number(), v.transform(Math.round), v.integer()),
+				}),
+				fields: { value: {} },
+			}),
+		).toThrow(FieldSchemaError);
+	});
+
 	test("rejects fields with a schema that Typesense cannot index", () => {
 		expect(() =>
 			defineCollection({
+				name: "documents",
 				documentSchema: v.object({ id: v.string(), value: v.union([v.string(), v.number()]) }),
 				// @ts-expect-error -- also rejected by the types
 				fields: { value: {} },
 			}),
 		).toThrow(FieldSchemaError);
 	});
+});
+
+test("sends additional options, which cannot replace those that types depend on", () => {
+	const { fields } = getCollectionSchema(
+		"vectors",
+		defineCollection({
+			name: "vectors",
+			documentSchema: v.object({ id: v.string(), embedding: v.array(v.number()) }),
+			fields: {
+				embedding: { type: "float", additionalOptions: { num_dim: 3, type: "string", name: "x" } },
+			},
+		}),
+	);
+
+	expect(fields).toStrictEqual([{ num_dim: 3, name: "embedding", type: "float[]" }]);
+});
+
+describe("unions", () => {
+	test("indexes unions of values of the same type", () => {
+		const { fields } = defineCollection({
+			name: "documents",
+			documentSchema: v.object({
+				id: v.string(),
+				kind: v.union([v.literal("letter"), v.literal("postcard")]),
+				rating: v.picklist([1, 2, 3]),
+				score: v.union([v.literal(0.5), v.literal(1)]),
+				note: v.union([v.string(), v.null()]),
+				isPublished: v.literal(true),
+				tags: v.optional(v.array(v.union([v.picklist(["a", "b"]), v.literal("c")]))),
+			}),
+			fields: {
+				kind: {},
+				rating: {},
+				score: { type: "float" },
+				note: {},
+				isPublished: {},
+				tags: {},
+			},
+		});
+
+		expect(
+			Object.entries(fields).map(([path, { type, optional }]) => [path, type, optional]),
+		).toStrictEqual([
+			["kind", "string", false],
+			["rating", "int64", false],
+			["score", "float", false],
+			["note", "string", true],
+			["isPublished", "bool", false],
+			["tags", "string[]", true],
+		]);
+	});
+
+	test("indexes fields of a union of objects, which are optional when some objects don't have them", () => {
+		const { fields } = defineCollection({
+			name: "documents",
+			documentSchema: v.object({
+				id: v.string(),
+				source: v.variant("type", [
+					v.object({ type: v.literal("archive"), name: v.string(), shelf: v.string() }),
+					v.object({ type: v.literal("web"), name: v.string() }),
+				]),
+			}),
+			fields: { "source.type": {}, "source.name": {}, "source.shelf": {} },
+		});
+
+		expect(Object.values(fields).map(({ type, optional }) => [type, optional])).toStrictEqual([
+			["string", false],
+			["string", false],
+			["string", true],
+		]);
+	});
+
+	test("rejects values of different types, and values that are only sometimes in an array", () => {
+		expect(() =>
+			defineCollection({
+				name: "documents",
+				documentSchema: v.object({ id: v.string(), value: v.picklist(["a", 1]) }),
+				// @ts-expect-error -- also rejected by the types
+				fields: { value: {} },
+			}),
+		).toThrow(FieldSchemaError);
+
+		expect(() =>
+			defineCollection({
+				name: "documents",
+				documentSchema: v.object({
+					id: v.string(),
+					value: v.union([v.string(), v.array(v.string())]),
+				}),
+				// @ts-expect-error -- also rejected by the types
+				fields: { value: {} },
+			}),
+		).toThrow(FieldSchemaError);
+	});
+});
+
+test("rejects an optional default sorting field, like Typesense", () => {
+	expect(() =>
+		defineCollection({
+			name: "documents",
+			documentSchema: v.object({
+				id: v.string(),
+				year: v.optional(v.pipe(v.number(), v.integer())),
+			}),
+			fields: { year: {} },
+			// @ts-expect-error -- also rejected by the types
+			defaultSortingField: "year",
+		}),
+	).toThrow(FieldSchemaError);
 });
 
 describe("field lists", () => {

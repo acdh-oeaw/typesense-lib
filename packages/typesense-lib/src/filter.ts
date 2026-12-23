@@ -5,6 +5,7 @@ import type {
 	GeopointField,
 	NumberField,
 	StringField,
+	ValueOfField,
 } from "./collection.ts";
 
 declare const filterBrand: unique symbol;
@@ -15,12 +16,10 @@ export type Filter = string & { readonly [filterBrand]: true };
 /** Conditions that are `null`, `undefined` or `false` are left out, like `tags.length > 0 && f.in("tags", tags)`. */
 export type Condition = Filter | false | null | undefined;
 
-type ValueOf<TFields extends Fields, TField extends string> = TField extends
-	StringField<TFields> | "id"
+/** The values of the field in the document schema, so only the options of a picklist. */
+type ValueOf<TFields extends Fields, TField extends string> = TField extends "id"
 	? string
-	: TField extends NumberField<TFields>
-		? number
-		: boolean;
+	: ValueOfField<TFields[TField]> & (string | number | boolean);
 
 /** Also the `id` of documents, which Typesense indexes itself. */
 type ValueField<TFields extends Fields> =

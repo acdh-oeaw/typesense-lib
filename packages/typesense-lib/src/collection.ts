@@ -18,6 +18,13 @@ export type FieldType =
 interface BaseFieldOptions {
 	/** Counts the values of the field in search results. */
 	facet?: boolean | undefined;
+	/**
+	 * Options of Typesense that the client does not support yet, like `num_dim` for a vector. They cannot replace the name,
+	 * the type, or options that the client supports, which types depend on.
+	 *
+	 * @see {@link https://typesense.org/docs/latest/api/collections.html#field-parameters}
+	 */
+	additionalOptions?: Readonly<Record<string, unknown>> | undefined;
 }
 
 interface StringFieldOptions extends BaseFieldOptions {
@@ -34,7 +41,10 @@ interface StringFieldOptions extends BaseFieldOptions {
 }
 
 interface NumberFieldOptions extends BaseFieldOptions {
-	/** The default is `int64` for a schema with `v.integer()`, and `float` otherwise. */
+	/**
+	 * The default is `int64` for a schema with `v.integer()` or `v.safeInteger()`. Other numbers need a type, because
+	 * `float` only has 32 bits, which is not enough for values like timestamps in milliseconds.
+	 */
 	type?: NumberType | undefined;
 }
 
@@ -67,13 +77,21 @@ export type FieldOptions = StringFieldOptions & NumberFieldOptions & { sort?: bo
 export interface Field<
 	TType extends FieldType = FieldType,
 	TOptions extends FieldOptions = FieldOptions,
+	TValue = unknown,
 > {
 	/** At runtime, the exact type, like `int32`, which types only know as a number type. */
 	type: TType;
 	/** Documents may leave out the field, also when it is in an array of objects, which may be empty. */
 	optional: boolean;
 	options: TOptions;
+	/** Only in types: the values that documents store, like the options of a picklist, or those of the items of an array. */
+	readonly "~value"?: TValue;
 }
+
+/** The values of a field, like the options of a picklist. */
+export type ValueOfField<TField> = TField extends { readonly "~value"?: infer TValue }
+	? TValue
+	: never;
 
 export type Fields = Record<string, Field>;
 
@@ -84,33 +102,67 @@ type Join<TPrefix extends string, TKey extends string> = TPrefix extends ""
 	? TKey
 	: `${TPrefix}.${TKey}`;
 
-interface Leaf<TPath extends string, TValue, TIsArray extends boolean> {
+interface Leaf<
+	TPath extends string,
+	TValue,
+	TIsArray extends boolean,
+	TIsOptional extends boolean = boolean,
+> {
 	path: TPath;
 	value: TValue;
 	isArray: TIsArray;
+	isOptional: TIsOptional;
 }
 
+type IsOptionalKey<T, TKey extends keyof T> =
+	Record<never, never> extends Pick<T, TKey>
+		? true
+		: null extends T[TKey]
+			? true
+			: undefined extends T[TKey]
+				? true
+				: false;
+
 /** The paths that Typesense can index, through objects and arrays of objects, with the scalar value at each path. */
-type LeavesOf<T, TPrefix extends string, TIsArray extends boolean> = T extends Geopoint
-	? Leaf<TPrefix, Geopoint, TIsArray>
+type LeavesOf<
+	T,
+	TPrefix extends string,
+	TIsArray extends boolean,
+	TIsOptional extends boolean,
+> = T extends Geopoint
+	? Leaf<TPrefix, Geopoint, TIsArray, TIsOptional>
 	: T extends ReadonlyArray<infer TItem>
-		? LeavesOf<NonNullable<TItem>, TPrefix, true>
+		? LeavesOf<NonNullable<TItem>, TPrefix, true, TIsOptional>
 		: T extends string | number | boolean
-			? Leaf<TPrefix, T, TIsArray>
+			? Leaf<TPrefix, T, TIsArray, TIsOptional>
 			: T extends object
 				? {
-						[K in keyof T & string]-?: LeavesOf<NonNullable<T[K]>, Join<TPrefix, K>, TIsArray>;
+						[K in keyof T & string]-?: LeavesOf<
+							NonNullable<T[K]>,
+							Join<TPrefix, K>,
+							TIsArray,
+							TIsOptional extends true ? true : IsOptionalKey<T, K>
+						>;
 					}[keyof T & string]
 				: never;
 
 type LeavesOfSchema<TSchema extends DocumentSchema> = Exclude<
-	LeavesOf<v.InferInput<TSchema>, "", false>,
+	LeavesOf<v.InferInput<TSchema>, "", false, false>,
 	{ path: "id" }
 >;
 
-type WithArray<TType extends string, TIsArray extends boolean> = true extends TIsArray
+/** Fields that documents may leave out. */
+type OptionalPath<TSchema extends DocumentSchema> = Extract<
+	LeavesOfSchema<TSchema>,
+	{ isOptional: true }
+>["path"];
+
+/** `never` for a value that is only sometimes in an array, which Typesense cannot index. */
+type WithArray<TType extends string, TIsArray extends boolean> = [TIsArray] extends [true]
 	? `${TType}[]`
-	: TType;
+	: [TIsArray] extends [false]
+		? TType
+		: never;
 
 type FieldTypeOf<TLeaf extends Leaf<string, unknown, boolean>> = [TLeaf["value"]] extends [Geopoint]
 	? WithArray<"geopoint", TLeaf["isArray"]>
@@ -126,6 +178,12 @@ type FieldTypeOf<TLeaf extends Leaf<string, unknown, boolean>> = [TLeaf["value"]
 export type FieldTypeAt<TSchema extends DocumentSchema, TPath extends string> = FieldTypeOf<
 	Extract<LeavesOfSchema<TSchema>, { path: TPath }>
 >;
+
+/** The values of the field at a path of the document schema, or of its items. */
+type FieldValueAt<TSchema extends DocumentSchema, TPath extends string> = Extract<
+	LeavesOfSchema<TSchema>,
+	{ path: TPath }
+>["value"];
 
 /** The fields to index, by their path in the document schema. Documents keep all other fields, without indexing them. */
 export type FieldsOptions<TSchema extends DocumentSchema> = {
@@ -187,6 +245,8 @@ export type FilterField<TFields extends Fields> =
 export type CollectionMetadata = Readonly<Record<string, unknown>>;
 
 export interface Collection {
+	/** The name or alias that clients use, unless they are given another one. */
+	name: string;
 	documentSchema: DocumentSchema;
 	fields: Fields;
 	queryFields: ReadonlyArray<string>;
@@ -255,7 +315,8 @@ export type HitDocument<TCollection extends Collection, TSelect> = [TSelect] ext
 type FieldsOf<TSchema extends DocumentSchema, TOptions extends FieldsOptions<TSchema>> = {
 	[TPath in keyof TOptions & string]: Field<
 		FieldTypeAt<TSchema, TPath>,
-		NonNullable<TOptions[TPath]>
+		NonNullable<TOptions[TPath]>,
+		FieldValueAt<TSchema, TPath>
 	>;
 };
 
@@ -263,12 +324,20 @@ export interface CollectionOptions<
 	TSchema extends DocumentSchema,
 	TOptions extends FieldsOptions<TSchema>,
 > {
+	/** The name of the collection, or of its alias, like for `indexDocuments()`. */
+	name: string;
 	documentSchema: TSchema;
 	/** Paths that are not in the document schema are rejected, like a misspelled field. */
 	fields: TOptions & Record<Exclude<keyof TOptions, LeavesOfSchema<TSchema>["path"]>, never>;
-	/** Sorts results with the same relevance, by default by the order in which documents were indexed. */
+	/**
+	 * Sorts results with the same relevance, by default by the order in which documents were indexed. A number or boolean
+	 * that all documents have.
+	 */
 	defaultSortingField?:
-		| Exclude<SortField<FieldsOf<TSchema, TOptions>>, StringField<FieldsOf<TSchema, TOptions>>>
+		| Exclude<
+				SortField<FieldsOf<TSchema, TOptions>>,
+				StringField<FieldsOf<TSchema, TOptions>> | OptionalPath<TSchema>
+		  >
 		| undefined;
 	/** Characters that separate words, in addition to spaces, like `-` to find "Baden" in "Baden-Baden". */
 	tokenSeparators?: ReadonlyArray<string> | undefined;
@@ -284,6 +353,13 @@ export class FieldSchemaError extends Error {
 	override readonly name = "FieldSchemaError";
 }
 
+/** Schemas and actions in a pipe. A schema that is itself a pipe has its own items. */
+interface PipeItem {
+	kind: string;
+	type: string;
+	pipe?: ReadonlyArray<PipeItem>;
+}
+
 /** Valibot schemas, which are only read along the paths of indexed fields. */
 interface SchemaNode {
 	type: string;
@@ -293,7 +369,7 @@ interface SchemaNode {
 	items?: ReadonlyArray<SchemaNode>;
 	options?: ReadonlyArray<unknown> | Record<string, unknown>;
 	literal?: unknown;
-	pipe?: ReadonlyArray<{ type: string }>;
+	pipe?: ReadonlyArray<PipeItem>;
 }
 
 const optionalTypes = new Set([
@@ -304,101 +380,200 @@ const optionalTypes = new Set([
 	"undefinedable",
 ]);
 
+const emptyTypes = new Set(["null", "undefined"]);
+
+const unionTypes = new Set(["union", "variant"]);
+
 const objectTypes = new Set(["loose_object", "object", "object_with_rest", "strict_object"]);
 
-const stringTypes = new Set(["picklist", "enum", "literal"]);
+const valueTypes = new Set(["picklist", "enum", "literal"]);
 
 interface Unwrapped {
-	node: SchemaNode;
+	/** More than one for a union. */
+	nodes: Array<SchemaNode>;
 	isOptional: boolean;
 }
 
 function unwrap(node: SchemaNode): Unwrapped {
-	let current = node;
-	let isOptional = false;
-
-	while (optionalTypes.has(current.type) && current.wrapped != null) {
-		isOptional = true;
-		current = current.wrapped;
+	if (optionalTypes.has(node.type) && node.wrapped != null) {
+		return { nodes: unwrap(node.wrapped).nodes, isOptional: true };
 	}
 
-	return { node: current, isOptional };
+	if (emptyTypes.has(node.type)) {
+		return { nodes: [], isOptional: true };
+	}
+
+	if (unionTypes.has(node.type)) {
+		return unwrapAll(Object.values(node.options ?? {}) as Array<SchemaNode>);
+	}
+
+	return { nodes: [node], isOptional: false };
 }
 
-function isStringLike(node: SchemaNode): boolean {
-	if (node.type === "string") {
-		return true;
+function unwrapAll(nodes: ReadonlyArray<SchemaNode>): Unwrapped {
+	const unwrapped = nodes.map(unwrap);
+
+	return {
+		nodes: unwrapped.flatMap(({ nodes }) => nodes),
+		isOptional: unwrapped.some(({ isOptional }) => isOptional),
+	};
+}
+
+/** The values of a schema that lists them, or `null`. */
+function getValues(node: SchemaNode): Array<unknown> | null {
+	if (!valueTypes.has(node.type)) {
+		return null;
 	}
 
-	if (!stringTypes.has(node.type)) {
-		return false;
-	}
-
-	const values = node.type === "literal" ? [node.literal] : Object.values(node.options ?? {});
-
-	return values.length > 0 && values.every((value) => typeof value === "string");
+	return node.type === "literal" ? [node.literal] : Object.values(node.options ?? {});
 }
 
 function isGeopoint(node: SchemaNode): boolean {
 	return (
 		node.type === "tuple" &&
 		node.items?.length === 2 &&
-		node.items.every((item) => unwrap(item).node.type === "number")
+		node.items.every((item) => {
+			const { nodes } = unwrap(item);
+
+			return nodes.length > 0 && nodes.every(({ type }) => type === "number");
+		})
 	);
 }
 
-function getScalarType(node: SchemaNode, path: string, options: FieldOptions): string {
-	if (isStringLike(node)) {
-		return "string";
-	}
-
-	if (node.type === "number") {
-		const isInteger = node.pipe?.some((action) => action.type === "integer") === true;
-
-		return options.type ?? (isInteger ? "int64" : "float");
-	}
-
-	if (node.type === "boolean") {
-		return "bool";
-	}
-
+/** Like `string`, for a schema whose values all have this type. */
+function getKind(node: SchemaNode): string | null {
 	if (isGeopoint(node)) {
 		return "geopoint";
 	}
 
-	throw new FieldSchemaError(`Cannot index "${path}" with a schema of type "${node.type}".`);
+	const kinds = new Set(getValues(node)?.map((value) => typeof value) ?? [node.type]);
+
+	return kinds.size === 1 ? [...kinds][0]! : null;
 }
 
-/** Resolves the type of an indexed field from the document schema, by its path through objects and arrays. */
+const integerTypes = new Set(["integer", "safe_integer"]);
+
+/** Valibot also calls these transformations, but they only change the type, not the value. */
+const typeOnlyTransformations = new Set(["brand", "flavor", "readonly"]);
+
+function flattenPipe(items: ReadonlyArray<PipeItem> = []): Array<PipeItem> {
+	return items.flatMap((item) => (item.pipe != null ? flattenPipe(item.pipe) : [item]));
+}
+
+/** Whether the input is an integer, which is what Typesense stores, so checks after a transformation don't count. */
+function isInteger(node: SchemaNode): boolean {
+	const values = getValues(node);
+
+	if (values != null) {
+		return values.every((value) => Number.isInteger(value));
+	}
+
+	for (const { kind, type } of flattenPipe(node.pipe)) {
+		if (integerTypes.has(type)) {
+			return true;
+		}
+
+		if (kind === "transformation" && !typeOnlyTransformations.has(type)) {
+			return false;
+		}
+	}
+
+	return false;
+}
+
+function getScalarType(
+	nodes: ReadonlyArray<SchemaNode>,
+	path: string,
+	options: FieldOptions,
+): string {
+	const kinds = new Set(nodes.map(getKind));
+	const [kind] = kinds;
+
+	if (kinds.size === 1) {
+		if (kind === "string" || kind === "geopoint") {
+			return kind;
+		}
+
+		if (kind === "boolean") {
+			return "bool";
+		}
+
+		if (kind === "number") {
+			if (options.type != null) {
+				return options.type;
+			}
+
+			if (nodes.every(isInteger)) {
+				return "int64";
+			}
+
+			throw new FieldSchemaError(
+				`The number field "${path}" needs a \`type\`, or \`v.integer()\` in its schema. \`float\` only has 32 bits, so use \`int64\` for large integers, like timestamps.`,
+			);
+		}
+	}
+
+	throw new FieldSchemaError(
+		`Cannot index "${path}" with a schema of type ${nodes.map(({ type }) => `"${type}"`).join(" or ") || "null"}.`,
+	);
+}
+
+/** The schemas of the items, when the schemas are arrays. */
+function getItems(nodes: ReadonlyArray<SchemaNode>, path: string): Unwrapped | null {
+	const items = nodes.flatMap(({ type, item }) => (type === "array" && item != null ? [item] : []));
+
+	if (items.length === 0) {
+		return null;
+	}
+
+	if (items.length < nodes.length) {
+		throw new FieldSchemaError(`Cannot index "${path}", which is only sometimes in an array.`);
+	}
+
+	return unwrapAll(items);
+}
+
+/**
+ * Resolves the type of an indexed field from the document schema, by its path through objects and arrays. In a union of
+ * objects, the field may only be in some of them.
+ */
 function resolveField(schema: SchemaNode, path: string, options: FieldOptions): Field {
-	let { node, isOptional } = unwrap(schema);
+	let { nodes, isOptional } = unwrap(schema);
 	let isArray = false;
 
 	for (const key of path.split(".")) {
-		if (node.type === "array" && node.item != null) {
+		const items = getItems(nodes, path);
+
+		if (items != null) {
 			/** Typesense rejects a required field in an array of objects, when the array is empty. */
 			isArray = true;
 			isOptional = true;
-			({ node } = unwrap(node.item));
+			({ nodes } = items);
 		}
 
-		const child = objectTypes.has(node.type) ? node.entries?.[key] : undefined;
+		const children = nodes.flatMap((node) => {
+			const child = objectTypes.has(node.type) ? node.entries?.[key] : undefined;
 
-		if (child == null) {
+			return child != null ? [child] : [];
+		});
+
+		if (children.length === 0) {
 			throw new FieldSchemaError(`Cannot find "${path}" in the document schema.`);
 		}
 
-		const unwrapped = unwrap(child);
-		node = unwrapped.node;
-		isOptional ||= unwrapped.isOptional;
+		const unwrapped = unwrapAll(children);
+		isOptional ||= unwrapped.isOptional || children.length < nodes.length;
+		({ nodes } = unwrapped);
 	}
 
-	if (node.type === "array" && node.item != null && !isGeopoint(node)) {
+	const items = getItems(nodes, path);
+
+	if (items != null) {
 		isArray = true;
-		({ node } = unwrap(node.item));
+		({ nodes } = items);
 	}
 
-	const type = getScalarType(node, path, options);
+	const type = getScalarType(nodes, path, options);
 
 	return { type: (isArray ? `${type}[]` : type) as FieldType, optional: isOptional, options };
 }
@@ -448,6 +623,15 @@ export function defineCollection<
 		fields[path] = resolveField(documentSchema, path, fieldOptions);
 	}
 
+	const { defaultSortingField } = collectionOptions;
+
+	/** Also for a field that only some objects of a union have, which types don't know. */
+	if (defaultSortingField != null && fields[defaultSortingField]?.optional === true) {
+		throw new FieldSchemaError(
+			`Cannot sort by "${defaultSortingField}" by default, because documents may leave it out.`,
+		);
+	}
+
 	const entries = Object.entries(fields);
 	const pathsWhere = (predicate: (field: Field) => boolean) =>
 		entries.filter(([, field]) => predicate(field)).map(([path]) => path);
@@ -462,6 +646,37 @@ export function defineCollection<
 		sortFields: pathsWhere(isSortable),
 		filterFields: pathsWhere((field) => !field.type.startsWith("geopoint")),
 	} as unknown as CollectionOf<TSchema, FieldsOf<TSchema, TOptions>>;
+}
+
+/**
+ * The object schema of the documents, without checks in a pipe, which may need the fields that are left out. A pipe that
+ * transforms the documents has no output for some of their fields.
+ */
+function getObjectSchema(schema: DocumentSchema): v.ObjectSchema<v.ObjectEntries, undefined> {
+	let current = schema as unknown as SchemaNode;
+
+	while (current.pipe != null) {
+		const [inner, ...items] = current.pipe;
+
+		if (
+			items.some(
+				({ kind, type }) =>
+					kind === "schema" || (kind === "transformation" && !typeOnlyTransformations.has(type)),
+			)
+		) {
+			throw new TypeError(
+				"Cannot include or exclude fields with a document schema that transforms the whole document.",
+			);
+		}
+
+		current = inner as unknown as SchemaNode;
+	}
+
+	if (!objectTypes.has(current.type)) {
+		throw new TypeError("Including or excluding fields needs an object schema of the documents.");
+	}
+
+	return current as unknown as v.ObjectSchema<v.ObjectEntries, undefined>;
 }
 
 /**
@@ -483,15 +698,16 @@ export function selectDocumentSchema(
 		return schema;
 	}
 
-	if (!objectTypes.has(schema.type)) {
-		throw new TypeError("Including or excluding fields needs an object schema of the documents.");
-	}
-
-	const objectSchema = schema as unknown as v.ObjectSchema<v.ObjectEntries, undefined>;
+	const objectSchema = getObjectSchema(schema);
 
 	return firstExcluded == null
 		? v.pick(objectSchema, ["id", ...includeFields.filter((field) => field !== "id")])
 		: v.omit(objectSchema, [firstExcluded, ...excludeFields]);
+}
+
+export interface CollectionNameOptions {
+	/** Replaces the name of the definition, like for each environment, or for a version behind an alias. */
+	name?: string | undefined;
 }
 
 /** The request body that creates the collection. */
@@ -501,9 +717,11 @@ export function getCollectionSchema(name: string, collection: Collection): Recor
 	return {
 		name,
 		fields: Object.entries(collection.fields).map(([path, field]) => {
-			const { type: _type, ...options } = field.options;
+			const { type: _type, additionalOptions, ...options } = field.options;
 
 			return Object.assign(
+				{},
+				additionalOptions,
 				{ name: path, type: field.type },
 				field.optional ? { optional: true } : undefined,
 				options,

@@ -1,6 +1,6 @@
 import { createTypesenseIndexClient, indexDocuments } from "@acdh-oeaw/typesense-lib";
 
-import { alias, type Letter, lettersCollection, typesense } from "./letters.ts";
+import { type Letter, lettersCollection, typesense } from "./letters.ts";
 
 const letters: Array<Letter> = [
 	{
@@ -26,7 +26,7 @@ const letters: Array<Letter> = [
 	},
 ];
 
-await indexDocuments(lettersCollection, alias, letters, {
+await indexDocuments(lettersCollection, letters, {
 	client: createTypesenseIndexClient(typesense),
 });
 

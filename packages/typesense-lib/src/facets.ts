@@ -1,4 +1,11 @@
-import type { FacetField, Field, Fields, NumberField, StringField } from "./collection.ts";
+import type {
+	FacetField,
+	Field,
+	Fields,
+	NumberField,
+	StringField,
+	ValueOfField,
+} from "./collection.ts";
 import { type Filter, type FilterBuilder, FilterValueError, type Range } from "./filter.ts";
 import type { HighlightSegment } from "./highlight.ts";
 
@@ -26,10 +33,13 @@ export type FacetKey<TFacet> = TFacet extends string
 		? TKey
 		: never;
 
-type FacetValue<TFacet, TKey> = [Extract<TFacet, { field: TKey; ranges: FacetRanges }>] extends [
-	never,
-]
-	? string
+/** The label of a range, a value of a string field, like an option of a picklist, or any other value as a string. */
+type FacetValue<TFacet, TKey, TFields extends Fields> = [
+	Extract<TFacet, { field: TKey; ranges: FacetRanges }>,
+] extends [never]
+	? TKey extends StringField<TFields>
+		? ValueOfField<TFields[TKey]> & string
+		: string
 	: keyof Extract<TFacet, { field: TKey; ranges: FacetRanges }>["ranges"] & string;
 
 export interface FacetCount<TValue extends string = string> {
@@ -40,8 +50,9 @@ export interface FacetCount<TValue extends string = string> {
 	highlight?: Array<HighlightSegment>;
 }
 
-export type Facets<TFacet> = {
-	[K in FacetKey<TFacet> & string]: Array<FacetCount<FacetValue<TFacet, K>>>;
+/** The values are typed by the document schema, but not validated, unlike the documents of hits. */
+export type Facets<TFacet, TFields extends Fields = Fields> = {
+	[K in FacetKey<TFacet> & string]: Array<FacetCount<FacetValue<TFacet, K, TFields>>>;
 };
 
 /** Of the documents that match, like the bounds of a slider. */
@@ -79,9 +90,12 @@ interface RangeFacet {
 
 type FacetOf<TFields extends Fields, TKey extends string> =
 	TKey extends StringFacetField<TFields>
-		? ValueFacet<string> & { sort?: "alpha" | undefined; order?: "asc" | "desc" | undefined }
+		? ValueFacet<ValueOfField<TFields[TKey]>> & {
+				sort?: "alpha" | undefined;
+				order?: "asc" | "desc" | undefined;
+			}
 		: TKey extends NumberFacetField<TFields>
-			? ValueFacet<number> | RangeFacet
+			? ValueFacet<ValueOfField<TFields[TKey]>> | RangeFacet
 			: ValueFacet<boolean>;
 
 export type FacetsOf<TFields extends Fields> = { [K in FacetField<TFields>]?: FacetOf<TFields, K> };

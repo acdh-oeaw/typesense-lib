@@ -8,8 +8,10 @@ import {
 	createTypesenseIndexClient,
 	createTypesenseSearchClient,
 	defineCollection,
+	HttpError,
 	indexDocuments,
 	isTypesenseHealthy,
+	type SearchParams,
 } from "../src/index.ts";
 
 const options = {
@@ -20,6 +22,7 @@ const options = {
 const alias = `integration-${crypto.randomUUID()}`;
 
 const collection = defineCollection({
+	name: alias,
 	documentSchema: v.object({
 		id: v.string(),
 		title: v.string(),
@@ -58,7 +61,7 @@ beforeAll(async () => {
 		await Bun.sleep(500);
 	}
 
-	await indexDocuments(collection, alias, documents, { client: index, now: 1 });
+	await indexDocuments(collection, documents, { client: index, now: 1 });
 }, 40_000);
 
 afterAll(async () => {
@@ -71,7 +74,7 @@ afterAll(async () => {
 
 describe("search", () => {
 	test("finds, sorts and highlights documents", async () => {
-		const result = await search.search(collection, alias, {
+		const result = await search.collection(collection).search({
 			q: "graz",
 			queryBy: ["title"],
 			sortBy: [{ field: "year", order: "desc" }],
@@ -86,7 +89,7 @@ describe("search", () => {
 	});
 
 	test("filters by values that need escaping", async () => {
-		const result = await search.search(collection, alias, {
+		const result = await search.collection(collection).search({
 			q: "*",
 			queryBy: ["title"],
 			filterBy: (f) =>
@@ -96,8 +99,28 @@ describe("search", () => {
 		expect(result.hits.map(({ document }) => document.id)).toStrictEqual(["3"]);
 	});
 
+	test("filters by more values than fit into a url", async () => {
+		const ids = Array.from({ length: 1000 }, () => crypto.randomUUID());
+		const params = {
+			q: "*",
+			queryBy: ["title"],
+			filterBy: (f) => f.in("id", [...ids, "3"]),
+		} satisfies SearchParams<typeof collection>;
+
+		const result = await search.collection(collection).search(params);
+		const grouped = await search
+			.collection(collection)
+			.groupedSearch({ ...params, groupBy: ["year"] });
+
+		expect(result.hits.map(({ document }) => document.id)).toStrictEqual(["3"]);
+		expect(grouped.groups.map(({ key }) => key)).toStrictEqual([[1910]]);
+		await expect(
+			search.collection(collection, { name: `${alias}-missing` }).search(params),
+		).rejects.toBeInstanceOf(CollectionNotFoundError);
+	});
+
 	test("counts the values of an `or` facet without its own selection", async () => {
-		const result = await search.facetedSearch(collection, alias, {
+		const result = await search.collection(collection).facetedSearch({
 			q: "*",
 			queryBy: ["title"],
 			facets: { "persons.name": { mode: "or", selected: ["Anna"] } },
@@ -110,21 +133,67 @@ describe("search", () => {
 		]);
 	});
 
+	test("counts more selected values than Typesense accepts searches in one request", async () => {
+		const selected = Array.from({ length: 120 }, (_, index) => `Person ${String(index)}`);
+
+		const result = await search.collection(collection).facetedSearch({
+			q: "*",
+			queryBy: ["title"],
+			facets: { "persons.name": { mode: "or", selected: ["Anna", ...selected] } },
+		});
+
+		expect(result.found).toBe(2);
+		expect(result.facets["persons.name"]).toHaveLength(122);
+	});
+
 	test("throws a `CollectionNotFoundError`", async () => {
 		await expect(
-			search.search(collection, `${alias}-missing`, { q: "*", queryBy: ["title"] }),
+			search
+				.collection(collection, { name: `${alias}-missing` })
+				.search({ q: "*", queryBy: ["title"] }),
 		).rejects.toBeInstanceOf(CollectionNotFoundError);
 	});
 });
 
-test("replaces the documents, and deletes the previous collection", async () => {
-	await indexDocuments(collection, alias, documents.slice(0, 1), { client: index, now: 2 });
+test("replaces the documents, and only deletes the previous collection", async () => {
+	const other = `${alias}_0`;
+	await index.collections.create(collection, { name: other });
+
+	await indexDocuments(collection, documents.slice(0, 1), { client: index, now: 2 });
 
 	expect(await index.aliases.retrieve(alias)).toBe(`${alias}_2`);
-	expect(await getCollections()).toStrictEqual([`${alias}_2`]);
+	expect((await getCollections()).toSorted()).toStrictEqual([other, `${alias}_2`]);
 
-	const result = await search.search(collection, alias, { q: "*", queryBy: ["title"] });
+	const result = await search.collection(collection).search({ q: "*", queryBy: ["title"] });
 	expect(result.found).toBe(1);
+});
+
+test("exports documents, and searches a collection by its name", async () => {
+	const exported = await Array.fromAsync(index.collection(collection).export());
+	const { found } = await search
+		.collection(collection, { name: `${alias}_2` })
+		.search({ q: "*", queryBy: ["title"] });
+
+	expect(exported).toStrictEqual(documents.slice(0, 1));
+	expect(found).toBe(1);
+});
+
+test("creates a vector field with additional options", async () => {
+	const vectors = defineCollection({
+		name: `${alias}-vectors`,
+		documentSchema: v.object({ id: v.string(), embedding: v.array(v.number()) }),
+		fields: { embedding: { type: "float", additionalOptions: { num_dim: 3 } } },
+	});
+	await index.collections.create(vectors);
+
+	const documents = index.collection(vectors);
+	await documents.upsert({ id: "1", embedding: [0.1, 0.2, 0.3] });
+	const reason: unknown = await documents
+		.upsert({ id: "2", embedding: [0.1] })
+		.catch((error: unknown) => error);
+
+	/** Typesense only checks the number of dimensions of vectors. */
+	expect(reason).toBeInstanceOf(HttpError);
 });
 
 /** The actions and the collection that the readme lists. */
@@ -149,12 +218,12 @@ test("indexes and searches with keys limited to the collection", async () => {
 	});
 
 	try {
-		await indexDocuments(collection, alias, documents, {
+		await indexDocuments(collection, documents, {
 			client: createTypesenseIndexClient({ ...options, apiKey: indexKey.value }),
 			now: 3,
 		});
 		const client = createTypesenseSearchClient({ ...options, apiKey: searchKey.value });
-		const result = await client.search(collection, alias, { q: "*", queryBy: ["title"] });
+		const result = await client.collection(collection).search({ q: "*", queryBy: ["title"] });
 
 		expect(result.found).toBe(3);
 	} finally {

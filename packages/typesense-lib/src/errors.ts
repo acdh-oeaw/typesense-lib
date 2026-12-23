@@ -1,4 +1,6 @@
-import { HttpError } from "./request/errors.ts";
+import * as v from "valibot";
+
+import { HttpError, ParseError, ValidationError } from "./request/errors.ts";
 
 export class CollectionNotFoundError extends Error {
 	override readonly name = "CollectionNotFoundError";
@@ -74,6 +76,31 @@ export async function mapErrors<T>(promise: Promise<T>, collection?: string): Pr
 			if (error.status === 409) {
 				throw new TypesenseConflictError(message, { cause: error });
 			}
+		}
+
+		throw error;
+	}
+}
+
+/**
+ * Parses the parts of a response that depend on the collection, after the request, with the errors of the request. The
+ * `cause` is the error of the first issue.
+ */
+export function parseResponseWith<T>(request: { method: string; url: URL }, parse: () => T): T {
+	try {
+		return parse();
+	} catch (error) {
+		const options = { cause: error, method: request.method, url: request.url.href };
+
+		if (error instanceof v.ValiError) {
+			throw new ValidationError({
+				...options,
+				issues: error.issues as [v.BaseIssue<unknown>, ...Array<v.BaseIssue<unknown>>],
+			});
+		}
+
+		if (error instanceof SyntaxError) {
+			throw new ParseError(options);
 		}
 
 		throw error;

@@ -6,6 +6,7 @@ import { defineCollection } from "./collection.ts";
 import { FilterValueError, getFilterBuilder } from "./filter.ts";
 
 const collection = defineCollection({
+	name: "documents",
 	documentSchema: v.object({
 		id: v.string(),
 		title: v.string(),
@@ -14,7 +15,7 @@ const collection = defineCollection({
 		isPublished: v.boolean(),
 		location: v.tuple([v.number(), v.number()]),
 	}),
-	fields: { title: {}, tags: {}, year: {}, isPublished: {}, location: {} },
+	fields: { title: {}, tags: {}, year: { type: "int32" }, isPublished: {}, location: {} },
 });
 
 const f = getFilterBuilder<(typeof collection)["fields"]>();

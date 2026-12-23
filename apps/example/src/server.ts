@@ -4,7 +4,7 @@ import {
 	type HighlightSegment,
 } from "@acdh-oeaw/typesense-lib";
 
-import { alias, lettersCollection, typesense } from "./letters.ts";
+import { lettersCollection, typesense } from "./letters.ts";
 
 const client = createTypesenseSearchClient(typesense);
 
@@ -19,7 +19,7 @@ function highlight(segments: Array<HighlightSegment> | undefined, text: string):
 }
 
 async function renderResults(q: string, persons: Array<string>): Promise<string> {
-	const result = await client.facetedSearch(lettersCollection, alias, {
+	const result = await client.collection(lettersCollection).facetedSearch({
 		q: q === "" ? "*" : q,
 		queryBy: ["title", "body"],
 		highlightFields: ["title", "body"],
