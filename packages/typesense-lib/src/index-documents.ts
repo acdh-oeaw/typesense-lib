@@ -8,7 +8,7 @@ export interface IndexDocumentsOptions {
 		documents: Pick<TypesenseIndexClient["documents"], "import">;
 	};
 	/** Timestamp in milliseconds, which the name of the new collection ends with. The default is the current time. */
-	now?: number;
+	now?: number | undefined;
 }
 
 /**

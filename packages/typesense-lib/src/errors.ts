@@ -14,7 +14,7 @@ export class TypesenseConflictError extends Error {
 }
 
 export interface ImportFailure {
-	id?: string;
+	id?: string | undefined;
 	error: string;
 }
 

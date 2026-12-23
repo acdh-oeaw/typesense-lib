@@ -4,7 +4,7 @@ export interface ClientOptions {
 	url: string;
 	apiKey: string;
 	/** For tests. */
-	fetch?: Fetch;
+	fetch?: Fetch | undefined;
 }
 
 export type Endpoint = (

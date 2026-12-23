@@ -17,7 +17,7 @@ export interface ApiKeyInput {
 	actions: ReadonlyArray<ApiKeyAction>;
 	/** Names or regular expressions, like `app(_[0-9]+)?`, or `*` for all collections. */
 	collections: ReadonlyArray<string>;
-	expiresAt?: Date;
+	expiresAt?: Date | undefined;
 }
 
 export interface ApiKeyInfo {
@@ -34,8 +34,8 @@ export interface SynonymItem {
 	id: string;
 	/** Words that are equivalent, or with a `root`, words that a search for the root also finds. */
 	synonyms: ReadonlyArray<string>;
-	root?: string;
-	locale?: string;
+	root?: string | undefined;
+	locale?: string | undefined;
 }
 
 export interface SynonymSet {

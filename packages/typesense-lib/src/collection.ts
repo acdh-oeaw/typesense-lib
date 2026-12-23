@@ -17,35 +17,35 @@ export type FieldType =
 
 interface BaseFieldOptions {
 	/** Counts the values of the field in search results. */
-	facet?: boolean;
+	facet?: boolean | undefined;
 }
 
 interface StringFieldOptions extends BaseFieldOptions {
 	/** Matches a query anywhere in a word, not only at its start, which needs more memory. */
-	infix?: boolean;
+	infix?: boolean | undefined;
 	/**
 	 * Language of the values, for languages that need their own tokenizer, like Japanese.
 	 *
 	 * @see {@link https://typesense.org/docs/latest/api/collections.html#field-parameters}
 	 */
-	locale?: string;
+	locale?: string | undefined;
 	/** Matches other forms of the same word, like "cities" for "city". */
-	stem?: boolean;
+	stem?: boolean | undefined;
 }
 
 interface NumberFieldOptions extends BaseFieldOptions {
 	/** The default is `int64` for a schema with `v.integer()`, and `float` otherwise. */
-	type?: NumberType;
+	type?: NumberType | undefined;
 }
 
 interface StringSortOptions {
 	/** Allows sorting by the field, which is the default for numbers, but not for strings. */
-	sort?: boolean;
+	sort?: boolean | undefined;
 }
 
 interface NumberSortOptions {
 	/** `false` saves memory for numbers that are never sorted by. */
-	sort?: boolean;
+	sort?: boolean | undefined;
 }
 
 /** Fields in arrays, also in arrays of objects, cannot be sorted by. */
@@ -62,7 +62,7 @@ type FieldOptionsOf<TType extends FieldType> = TType extends "string"
 					: BaseFieldOptions;
 
 /** The options of all field types, which the options of each type are a subset of. */
-export type FieldOptions = StringFieldOptions & NumberFieldOptions & { sort?: boolean };
+export type FieldOptions = StringFieldOptions & NumberFieldOptions & { sort?: boolean | undefined };
 
 export interface Field<
 	TType extends FieldType = FieldType,
@@ -194,11 +194,11 @@ export interface Collection {
 	sortFields: ReadonlyArray<string>;
 	filterFields: ReadonlyArray<string>;
 	/** Checked against the fields in `defineCollection()`, so here a plain string. */
-	defaultSortingField?: string;
-	tokenSeparators?: ReadonlyArray<string>;
-	symbolsToIndex?: ReadonlyArray<string>;
-	synonymSets?: ReadonlyArray<string>;
-	metadata?: CollectionMetadata;
+	defaultSortingField?: string | undefined;
+	tokenSeparators?: ReadonlyArray<string> | undefined;
+	symbolsToIndex?: ReadonlyArray<string> | undefined;
+	synonymSets?: ReadonlyArray<string> | undefined;
+	metadata?: CollectionMetadata | undefined;
 }
 
 export interface CollectionOf<
@@ -267,18 +267,17 @@ export interface CollectionOptions<
 	/** Paths that are not in the document schema are rejected, like a misspelled field. */
 	fields: TOptions & Record<Exclude<keyof TOptions, LeavesOfSchema<TSchema>["path"]>, never>;
 	/** Sorts results with the same relevance, by default by the order in which documents were indexed. */
-	defaultSortingField?: Exclude<
-		SortField<FieldsOf<TSchema, TOptions>>,
-		StringField<FieldsOf<TSchema, TOptions>>
-	>;
+	defaultSortingField?:
+		| Exclude<SortField<FieldsOf<TSchema, TOptions>>, StringField<FieldsOf<TSchema, TOptions>>>
+		| undefined;
 	/** Characters that separate words, in addition to spaces, like `-` to find "Baden" in "Baden-Baden". */
-	tokenSeparators?: ReadonlyArray<string>;
+	tokenSeparators?: ReadonlyArray<string> | undefined;
 	/** Characters that are indexed, rather than removed, like `+` to tell "C" from "C++". */
-	symbolsToIndex?: ReadonlyArray<string>;
+	symbolsToIndex?: ReadonlyArray<string> | undefined;
 	/** Names of the synonym sets that searches use, created with the admin client. */
-	synonymSets?: ReadonlyArray<string>;
+	synonymSets?: ReadonlyArray<string> | undefined;
 	/** Stored with the collection, like a description, for those who manage the Typesense server. */
-	metadata?: CollectionMetadata;
+	metadata?: CollectionMetadata | undefined;
 }
 
 export class FieldSchemaError extends Error {
@@ -471,7 +470,10 @@ export function defineCollection<
  */
 export function selectDocumentSchema(
 	collection: Collection,
-	selection: { includeFields?: ReadonlyArray<string>; excludeFields?: ReadonlyArray<string> },
+	selection: {
+		includeFields?: ReadonlyArray<string> | undefined;
+		excludeFields?: ReadonlyArray<string> | undefined;
+	},
 ): v.GenericSchema {
 	const schema = collection.documentSchema;
 	const includeFields = selection.includeFields ?? [];

@@ -27,9 +27,9 @@ export interface Alias {
 
 export interface ImportOptions {
 	/** `create` fails for documents with an existing id, `upsert` replaces them. The default is `create`. */
-	action?: "create" | "upsert";
+	action?: "create" | "upsert" | undefined;
 	/** Documents for each request. The default is 1000. */
-	batchSize?: number;
+	batchSize?: number | undefined;
 }
 
 /**
@@ -87,7 +87,7 @@ export interface TypesenseIndexClient {
 		>(
 			collection: TCollection,
 			name: string,
-			options?: { includeFields?: ReadonlyArray<TInclude> },
+			options?: { includeFields?: ReadonlyArray<TInclude> | undefined },
 		) => Promise<Array<HitDocument<TCollection, FieldSelection<never, TInclude>>>>;
 	};
 }

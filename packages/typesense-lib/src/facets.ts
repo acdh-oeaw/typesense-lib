@@ -7,7 +7,8 @@ export type StringFacetField<TFields extends Fields> = FacetField<TFields> & Str
 export type NumberFacetField<TFields extends Fields> = FacetField<TFields> & NumberField<TFields>;
 
 /** Typesense includes the lower bound and excludes the upper one, and rejects ranges with gaps between them. */
-export type FacetRange = { gte: number; lt?: number } | { gte?: number; lt: number };
+export type FacetRange =
+	{ gte: number; lt?: number | undefined } | { gte?: number | undefined; lt: number };
 
 /** Labels are keys, which the app translates, because Typesense cannot escape them. */
 export type FacetRanges = Readonly<Record<string, FacetRange>>;
@@ -15,7 +16,7 @@ export type FacetRanges = Readonly<Record<string, FacetRange>>;
 export type FacetBy<TFields extends Fields> =
 	| FacetField<TFields>
 	/** Values in alphabetical order, rather than by count. */
-	| { field: StringFacetField<TFields>; sort: "alpha"; order?: "asc" | "desc" }
+	| { field: StringFacetField<TFields>; sort: "alpha"; order?: "asc" | "desc" | undefined }
 	/** Counts of documents in each range, by its label. */
 	| { field: NumberFacetField<TFields>; ranges: FacetRanges };
 
@@ -67,18 +68,18 @@ export type FacetMode = "and" | "or";
 
 interface ValueFacet<TValue> {
 	mode: FacetMode;
-	selected?: ReadonlyArray<TValue>;
+	selected?: ReadonlyArray<TValue> | undefined;
 }
 
 /** The selected labels of a range facet, which documents match one of. */
 interface RangeFacet {
 	ranges: FacetRanges;
-	selected?: ReadonlyArray<string>;
+	selected?: ReadonlyArray<string> | undefined;
 }
 
 type FacetOf<TFields extends Fields, TKey extends string> =
 	TKey extends StringFacetField<TFields>
-		? ValueFacet<string> & { sort?: "alpha"; order?: "asc" | "desc" }
+		? ValueFacet<string> & { sort?: "alpha" | undefined; order?: "asc" | "desc" | undefined }
 		: TKey extends NumberFacetField<TFields>
 			? ValueFacet<number> | RangeFacet
 			: ValueFacet<boolean>;
@@ -88,7 +89,7 @@ export type FacetsOf<TFields extends Fields> = { [K in FacetField<TFields>]?: Fa
 /** Rejects selected labels that are not ranges of the facet. */
 export type CheckedFacets<TFacets> = {
 	[K in keyof TFacets]: TFacets[K] extends { ranges: infer TRanges }
-		? { selected?: ReadonlyArray<keyof TRanges & string> }
+		? { selected?: ReadonlyArray<keyof TRanges & string> | undefined }
 		: unknown;
 };
 
@@ -104,15 +105,21 @@ export type AnyFields = Record<string, Field<never>>;
 
 /** Any facet of any collection, which the implementation handles without the types of its fields. */
 export interface AnyFacet {
-	mode?: FacetMode;
-	selected?: ReadonlyArray<string | number | boolean>;
-	sort?: "alpha";
-	order?: "asc" | "desc";
-	ranges?: FacetRanges;
+	mode?: FacetMode | undefined;
+	selected?: ReadonlyArray<string | number | boolean> | undefined;
+	sort?: "alpha" | undefined;
+	order?: "asc" | "desc" | undefined;
+	ranges?: FacetRanges | undefined;
 }
 
 export type AnyFacetBy =
-	string | { field: string; sort?: "alpha"; order?: "asc" | "desc"; ranges?: FacetRanges };
+	| string
+	| {
+			field: string;
+			sort?: "alpha" | undefined;
+			order?: "asc" | "desc" | undefined;
+			ranges?: FacetRanges | undefined;
+	  };
 
 const labelPattern = /^[\p{L}\p{N}_-]+$/u;
 

@@ -28,7 +28,7 @@ export type ResponseType = keyof ResponseTypes;
 export type Fetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 type RequestBody =
-	| { body?: BodyInit; json?: never }
+	| { body?: BodyInit | undefined; json?: never }
 	| {
 			body?: never;
 			/** Serialized with `JSON.stringify`, and sent with a json `content-type`. */
@@ -36,23 +36,23 @@ type RequestBody =
 	  };
 
 interface BaseRequestOptions extends Omit<RequestInit, "body" | "method" | "signal"> {
-	fetch?: Fetch;
+	fetch?: Fetch | undefined;
 	/** @default "get" */
-	method?: HttpMethod;
+	method?: HttpMethod | undefined;
 	/**
 	 * Retries after network errors, and http 408, 429 and 5xx, for safe methods only. Waits with exponential backoff, or
 	 * as long as a `retry-after` header asks, if that fits within the `timeout` and is at most a minute.
 	 *
 	 * @default 0
 	 */
-	retries?: number;
-	signal?: AbortSignal;
+	retries?: number | undefined;
+	signal?: AbortSignal | undefined;
 	/**
 	 * Milliseconds for the whole request, including retries and reading the body.
 	 *
 	 * @default 10_000
 	 */
-	timeout?: number | false;
+	timeout?: number | false | undefined;
 }
 
 export type RequestOptions<
@@ -62,7 +62,7 @@ export type RequestOptions<
 	RequestBody & {
 		responseType: TResponseType;
 		/** Validates a json response body. */
-		schema?: TResponseType extends "json" ? TSchema : never;
+		schema?: (TResponseType extends "json" ? TSchema : never) | undefined;
 	};
 
 export interface RequestResponse<TData> {
@@ -159,7 +159,7 @@ export async function request<
 		let failure: HttpError | NetworkError;
 
 		try {
-			const response = await fetch(href, { ...init, body, headers, method, signal });
+			const response = await fetch(href, { ...init, body: body ?? null, headers, method, signal });
 
 			if (response.ok) {
 				const data = await readBody(response);

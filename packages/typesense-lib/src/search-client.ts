@@ -69,13 +69,13 @@ interface QueryOptions<TInfix> {
 	 * A non-negative integer, on all fields or none. Without weights, Typesense weighs fields by their order in
 	 * `queryBy`.
 	 */
-	weight?: number;
+	weight?: number | undefined;
 	/** `false` only matches whole words, so "vien" no longer finds "Vienna". The default is `true`. */
-	prefix?: boolean;
+	prefix?: boolean | undefined;
 	/** The default is 2. */
-	typos?: 0 | 1 | 2;
+	typos?: 0 | 1 | 2 | undefined;
 	/** `fallback` matches the middle of words when nothing else matches. Only for fields with `infix: true`. */
-	infix?: TInfix;
+	infix?: TInfix | undefined;
 }
 
 /** A field, or a field with options, which the client sends as lists in the order of `queryBy`. */
@@ -105,61 +105,63 @@ export interface SearchParams<
 	/** `*` matches all documents, like to list them by a filter. */
 	q: string;
 	queryBy: ReadonlyArray<TQuery>;
-	filterBy?: (f: FilterBuilder<FieldsOf<TCollection>>) => Condition;
+	filterBy?: ((f: FilterBuilder<FieldsOf<TCollection>>) => Condition) | undefined;
 	/** Fields, or objects with options, like ranges to count. */
-	facetBy?: ReadonlyArray<TFacet>;
+	facetBy?: ReadonlyArray<TFacet> | undefined;
 	/** Of a string facet in `facetBy`, at most one for each search. */
-	facetQuery?: FacetQuery<NoInfer<FacetKey<TFacet>> & StringField<FieldsOf<TCollection>>>;
+	facetQuery?:
+		FacetQuery<NoInfer<FacetKey<TFacet>> & StringField<FieldsOf<TCollection>>> | undefined;
 	/** Values of each facet, except ranges, which are all counted. The default is 10. */
-	maxFacetValues?: number;
+	maxFacetValues?: number | undefined;
 	/** At most three, after which Typesense sorts by relevance. */
-	sortBy?: ReadonlyArray<TSort>;
+	sortBy?: ReadonlyArray<TSort> | undefined;
 	/**
 	 * Results only contain highlights for these fields, which must be in `queryBy`, because Typesense ignores others.
 	 * `full` highlights the whole value of a long text, rather than a snippet around the matches.
 	 */
-	highlightFields?: ReadonlyArray<THighlight | { field: THighlight; full?: boolean }>;
+	highlightFields?:
+		ReadonlyArray<THighlight | { field: THighlight; full?: boolean | undefined }> | undefined;
 	/** Words before and after the matches in a snippet. The default is 4. */
-	highlightAffixWords?: number;
+	highlightAffixWords?: number | undefined;
 	/** Ranks documents that match a whole field exactly first. The default is `true`. */
-	prioritizeExactMatch?: boolean;
+	prioritizeExactMatch?: boolean | undefined;
 	/** Ranks documents whose matches are closer to the start of a field first. The default is `false`. */
-	prioritizeTokenPosition?: boolean;
+	prioritizeTokenPosition?: boolean | undefined;
 	/** Ranks documents that match in more fields first. The default is `true`. */
-	prioritizeNumMatchingFields?: boolean;
+	prioritizeNumMatchingFields?: boolean | undefined;
 	/**
 	 * How the scores of the queried fields combine: the best field, also by its weight, or the sum of all fields. The
 	 * default is `max_score`.
 	 */
-	textMatchType?: "max_score" | "max_weight" | "sum_score";
+	textMatchType?: "max_score" | "max_weight" | "sum_score" | undefined;
 	/**
 	 * Drops words from the end of the query, one at a time, while fewer documents than this match, like 0 to only find
 	 * documents with all words. The default is 1.
 	 */
-	dropTokensThreshold?: number;
+	dropTokensThreshold?: number | undefined;
 	/** Searches for words with typos while fewer documents than this match. The default is 1. */
-	typoTokensThreshold?: number;
+	typoTokensThreshold?: number | undefined;
 	/** Documents at fixed positions, starting at 1, also those that don't match, like a featured document. */
-	pinnedHits?: ReadonlyArray<{ id: string; position: number }>;
+	pinnedHits?: ReadonlyArray<{ id: string; position: number }> | undefined;
 	/** Documents to leave out, also when they are pinned. */
-	hiddenHits?: ReadonlyArray<string>;
+	hiddenHits?: ReadonlyArray<string> | undefined;
 	/** Top-level fields that hits leave out, like a long text, which the type of their documents omits. */
-	excludeFields?: ReadonlyArray<TExclude>;
+	excludeFields?: ReadonlyArray<TExclude> | undefined;
 	/**
 	 * Top-level fields that hits only contain, and `id`, which the type of their documents picks. Not with
 	 * `excludeFields`.
 	 */
-	includeFields?: ReadonlyArray<TInclude>;
+	includeFields?: ReadonlyArray<TInclude> | undefined;
 	/** Starts at 1. */
-	page?: number;
+	page?: number | undefined;
 	/** The default is 10, and the maximum 250. */
-	perPage?: number;
+	perPage?: number | undefined;
 	/**
 	 * Parameters that the client does not support yet, which must not change the shape of the response.
 	 *
 	 * @see {@link https://typesense.org/docs/latest/api/search.html#search-parameters}
 	 */
-	additionalParams?: Record<string, string | number | boolean>;
+	additionalParams?: Record<string, string | number | boolean> | undefined;
 }
 
 type FirstKey<TPath extends string> = TPath extends `${infer TKey}.${string}` ? TKey : TPath;
@@ -257,19 +259,22 @@ interface AnySearchParams extends Omit<
 	| "queryBy"
 	| "sortBy"
 > {
-	excludeFields?: ReadonlyArray<string>;
-	includeFields?: ReadonlyArray<string>;
+	excludeFields?: ReadonlyArray<string> | undefined;
+	includeFields?: ReadonlyArray<string> | undefined;
 	queryBy: ReadonlyArray<string | ({ field: string } & QueryOptions<InfixMode>)>;
 	/** `never`, so that the function of any collection is assignable, which receives the builder for its fields. */
-	filterBy?: (f: never) => Condition;
-	facetBy?: ReadonlyArray<AnyFacetBy>;
-	facetQuery?: FacetQuery<string>;
-	sortBy?: ReadonlyArray<{
-		field: string;
-		from?: readonly [number, number];
-		order: "asc" | "desc";
-	}>;
-	highlightFields?: ReadonlyArray<string | { field: string; full?: boolean }>;
+	filterBy?: ((f: never) => Condition) | undefined;
+	facetBy?: ReadonlyArray<AnyFacetBy> | undefined;
+	facetQuery?: FacetQuery<string> | undefined;
+	sortBy?:
+		| ReadonlyArray<{
+				field: string;
+				from?: readonly [number, number] | undefined;
+				order: "asc" | "desc";
+		  }>
+		| undefined;
+	highlightFields?:
+		ReadonlyArray<string | { field: string; full?: boolean | undefined }> | undefined;
 }
 
 interface AnySearchRequest {
@@ -351,7 +356,9 @@ export interface UnionSearchResult<THit> {
 }
 
 /** Typesense ignores facets in a union search, so a search of a union has none. */
-type UnionSearchRequest = AnySearchRequest & { params: { facetBy?: ReadonlyArray<never> } };
+type UnionSearchRequest = AnySearchRequest & {
+	params: { facetBy?: ReadonlyArray<never> | undefined };
+};
 
 /** A search with facets, by their field, and the values that are selected in each. */
 export interface FacetedSearchParams<
@@ -369,7 +376,8 @@ export interface FacetedSearchParams<
 	/** Filters the documents by the selected values, in addition to `filterBy`, and counts the values of each facet. */
 	facets: TFacets;
 	/** Of a string facet, counted like the facet, so without its own selection in `or` mode. */
-	facetQuery?: FacetQuery<NoInfer<keyof TFacets & string> & StringField<FieldsOf<TCollection>>>;
+	facetQuery?:
+		FacetQuery<NoInfer<keyof TFacets & string> & StringField<FieldsOf<TCollection>>> | undefined;
 }
 
 type FieldValue<TField> =
@@ -405,7 +413,7 @@ export interface GroupedSearchParams<
 	/** Facet fields, whose values group the hits. Pages count groups, rather than hits. */
 	groupBy: TGroup;
 	/** Hits in each group, from 1 to 99. The default is 3. */
-	groupLimit?: number;
+	groupLimit?: number | undefined;
 }
 
 export interface SearchGroup<
@@ -443,7 +451,7 @@ export interface GroupedSearchResult<
 /** Options of the request, rather than of the search. */
 export interface SearchOptions {
 	/** Aborts the request, like a search that a newer one replaces, which throws an `AbortError`. */
-	signal?: AbortSignal;
+	signal?: AbortSignal | undefined;
 }
 
 export interface TypesenseSearchClient {
@@ -560,7 +568,7 @@ export interface TypesenseSearchClient {
 	 */
 	unionSearch: <const TRequests extends ReadonlyArray<UnionSearchRequest>>(
 		requests: TRequests,
-		params?: { page?: number; perPage?: number },
+		params?: { page?: number | undefined; perPage?: number | undefined },
 		options?: SearchOptions,
 	) => Promise<UnionSearchResult<UnionHitOf<TRequests>>>;
 }
@@ -1061,7 +1069,7 @@ export function createTypesenseSearchClient(options: ClientOptions): TypesenseSe
 	async function groupedSearch(
 		collection: Collection,
 		name: string,
-		params: AnySearchParams & { groupBy: ReadonlyArray<string>; groupLimit?: number },
+		params: AnySearchParams & { groupBy: ReadonlyArray<string>; groupLimit?: number | undefined },
 		searchOptions: SearchOptions = {},
 	): Promise<AnyGroupedSearchResult> {
 		const { groupBy, groupLimit, ...searchParams } = params;
@@ -1153,7 +1161,7 @@ export function createTypesenseSearchClient(options: ClientOptions): TypesenseSe
 
 	async function unionSearch(
 		requests: ReadonlyArray<AnySearchRequest>,
-		params: { page?: number; perPage?: number } = {},
+		params: { page?: number | undefined; perPage?: number | undefined } = {},
 		searchOptions: SearchOptions = {},
 	): Promise<UnionSearchResult<AnySearchResult["hits"][number] & { searchIndex: number }>> {
 		assertUnionSearches(requests);

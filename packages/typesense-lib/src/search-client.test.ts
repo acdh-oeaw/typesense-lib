@@ -49,6 +49,52 @@ const response = {
 };
 
 describe("search", () => {
+	test("ignores options that are undefined", async () => {
+		const { fetch, calls } = createFakeFetch([json(response), json(response)]);
+		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
+
+		await client.search(collection, "places", { q: "danube", queryBy: [{ field: "title" }] });
+		await client.search(
+			collection,
+			"places",
+			{
+				q: "danube",
+				queryBy: [
+					{
+						field: "title",
+						weight: undefined,
+						prefix: undefined,
+						typos: undefined,
+						infix: undefined,
+					},
+				],
+				filterBy: undefined,
+				facetBy: undefined,
+				facetQuery: undefined,
+				maxFacetValues: undefined,
+				sortBy: undefined,
+				highlightFields: undefined,
+				highlightAffixWords: undefined,
+				prioritizeExactMatch: undefined,
+				prioritizeTokenPosition: undefined,
+				prioritizeNumMatchingFields: undefined,
+				textMatchType: undefined,
+				dropTokensThreshold: undefined,
+				typoTokensThreshold: undefined,
+				pinnedHits: undefined,
+				hiddenHits: undefined,
+				excludeFields: undefined,
+				includeFields: undefined,
+				page: undefined,
+				perPage: undefined,
+				additionalParams: undefined,
+			},
+			{ signal: undefined },
+		);
+
+		expect(calls[1]!.url.href).toBe(calls[0]!.url.href);
+	});
+
 	test("sends the params, with the api key in a header", async () => {
 		const { fetch, calls } = createFakeFetch([json(response)]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
