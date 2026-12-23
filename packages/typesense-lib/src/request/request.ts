@@ -14,6 +14,8 @@ export type HttpMethod = "delete" | "get" | "head" | "options" | "patch" | "post
 interface ResponseTypes {
 	bytes: Uint8Array<ArrayBuffer>;
 	json: unknown;
+	/** The body, which the caller reads or cancels. The `timeout` and `signal` also apply while reading it. */
+	stream: ReadableStream<Uint8Array<ArrayBuffer>> | null;
 	text: string;
 	void: undefined;
 }
@@ -40,12 +42,18 @@ interface BaseRequestOptions extends Omit<RequestInit, "body" | "method" | "sign
 	/** @default "get" */
 	method?: HttpMethod | undefined;
 	/**
-	 * Retries after network errors, and http 408, 429 and 5xx, for safe methods only. Waits with exponential backoff, or
+	 * Retries after network errors, and http 408, 429 and 5xx, for safe requests only. Waits with exponential backoff, or
 	 * as long as a `retry-after` header asks, if that fits within the `timeout` and is at most a minute.
 	 *
 	 * @default 0
 	 */
 	retries?: number | undefined;
+	/**
+	 * Whether the request only reads, so that it can be retried, like a search that is sent with "post".
+	 *
+	 * @default true for the methods "get", "head" and "options"
+	 */
+	isSafe?: boolean | undefined;
 	signal?: AbortSignal | undefined;
 	/**
 	 * Milliseconds for the whole request, including retries and reading the body.
@@ -99,6 +107,7 @@ export async function request<
 		body: _body,
 		fetch = globalThis.fetch,
 		headers: _headers,
+		isSafe,
 		json,
 		method: _method = "get",
 		responseType,
@@ -134,7 +143,7 @@ export async function request<
 	);
 
 	/** A stream can only be sent once. */
-	const canRetry = safeMethods.has(method) && !(body instanceof ReadableStream);
+	const canRetry = (isSafe ?? safeMethods.has(method)) && !(body instanceof ReadableStream);
 
 	function toRequestError(error: unknown) {
 		const options = { cause: error, method, url: href };
@@ -205,6 +214,10 @@ export async function request<
 		if (responseType === "void" || method === "HEAD") {
 			await discardBody(response);
 			return undefined;
+		}
+
+		if (responseType === "stream") {
+			return response.body;
 		}
 
 		let data: unknown;
@@ -384,7 +397,7 @@ const networkErrorMessages = new Set([
  *
  * @see {@link https://github.com/sindresorhus/is-network-error}
  */
-function isNetworkError(error: unknown): boolean {
+export function isNetworkError(error: unknown): boolean {
 	if (!isTypeError(error)) {
 		return false;
 	}

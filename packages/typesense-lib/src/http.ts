@@ -14,7 +14,9 @@ export type Endpoint = (
 
 export function createEndpoint(url: string): Endpoint {
 	return (path, searchParams = {}) => {
-		const endpoint = new URL(path, url);
+		/** Keeps the path of the url, like of a server behind a proxy at `/typesense`. */
+		const base = new URL(url);
+		const endpoint = new URL(base.pathname.replace(/\/+$/, "") + path, base);
 
 		for (const [key, value] of Object.entries(searchParams)) {
 			if (value !== undefined) {

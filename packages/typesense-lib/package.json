@@ -12,6 +12,7 @@
 	"files": [
 		"dist",
 		"!dist/**/*.aot.ts",
+		"AGENTS.md",
 		"license",
 		"readme.md"
 	],

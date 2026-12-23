@@ -25,19 +25,20 @@ const documentSchema = v.object({
 });
 
 const collection = defineCollection({
+	name: "documents",
 	documentSchema,
 	fields: {
 		title: { sort: true },
 		body: {},
 		tags: { facet: true },
 		year: { facet: true, type: "int32" },
-		views: { sort: false },
+		views: { sort: false, type: "int32" },
 		isPublished: {},
 		location: {},
 		"persons.name": { facet: true },
 		"persons.hobbies": {},
 	},
-	defaultSortingField: "year",
+	defaultSortingField: "isPublished",
 });
 
 declare const client: TypesenseSearchClient;
@@ -82,30 +83,35 @@ export const filterFields: Equal<
 export const sortBySchema = v.picklist(collection.sortFields);
 
 export const unknownPath = defineCollection({
+	name: "documents",
 	documentSchema,
 	// @ts-expect-error -- not a path of the document schema
 	fields: { "persons.age": {} },
 });
 
 export const objectPath = defineCollection({
+	name: "documents",
 	documentSchema,
 	// @ts-expect-error -- objects are not fields, their fields are
 	fields: { persons: {} },
 });
 
 export const stringType = defineCollection({
+	name: "documents",
 	documentSchema,
 	// @ts-expect-error -- only numbers have a `type`
 	fields: { title: { type: "int32" } },
 });
 
 export const sortedArray = defineCollection({
+	name: "documents",
 	documentSchema,
 	// @ts-expect-error -- fields in arrays cannot be sorted by
 	fields: { "persons.name": { sort: true } },
 });
 
 export const sortedByString = defineCollection({
+	name: "documents",
 	documentSchema,
 	fields: { title: { sort: true } },
 	// @ts-expect-error -- strings cannot be the default sorting field
@@ -113,7 +119,7 @@ export const sortedByString = defineCollection({
 });
 
 export async function search(): Promise<void> {
-	const result = await client.search(collection, "documents", {
+	const result = await client.collection(collection).search({
 		q: "vienna",
 		queryBy: ["title", "body", "tags", "persons.name", "persons.hobbies"],
 		filterBy: (f) =>
@@ -156,7 +162,7 @@ export async function search(): Promise<void> {
 }
 
 export async function queryOptions(): Promise<void> {
-	const result = await client.search(collection, "documents", {
+	const result = await client.collection(collection).search({
 		q: "a",
 		queryBy: ["title", { field: "body", prefix: false, typos: 1, weight: 1 }],
 		highlightFields: ["body"],
@@ -164,21 +170,21 @@ export async function queryOptions(): Promise<void> {
 
 	result.hits[0]?.highlights.body satisfies Array<HighlightSegment> | undefined;
 
-	await client.search(collection, "documents", {
+	await client.collection(collection).search({
 		q: "a",
 		// @ts-expect-error -- only fields with `infix: true`
 		queryBy: [{ field: "title", infix: "fallback" }],
 	});
 
 	// @ts-expect-error -- Typesense supports at most 2 typos
-	await client.search(collection, "documents", { q: "a", queryBy: [{ field: "title", typos: 3 }] });
+	await client.collection(collection).search({ q: "a", queryBy: [{ field: "title", typos: 3 }] });
 
 	// @ts-expect-error -- not a query field
-	await client.search(collection, "documents", { q: "a", queryBy: [{ field: "year", weight: 1 }] });
+	await client.collection(collection).search({ q: "a", queryBy: [{ field: "year", weight: 1 }] });
 }
 
 export async function invalidFields(): Promise<void> {
-	await client.search(collection, "documents", {
+	await client.collection(collection).search({
 		q: "a",
 		queryBy: ["title"],
 		// @ts-expect-error -- Typesense only highlights fields that are queried
@@ -186,7 +192,7 @@ export async function invalidFields(): Promise<void> {
 	});
 
 	await client.multiSearch([
-		defineSearch(collection, "documents", {
+		defineSearch(collection, {
 			q: "a",
 			queryBy: ["title"],
 			// @ts-expect-error -- also in `defineSearch()`
@@ -195,71 +201,71 @@ export async function invalidFields(): Promise<void> {
 	]);
 
 	// @ts-expect-error -- numbers cannot be queried
-	await client.search(collection, "documents", { q: "a", queryBy: ["year"] });
+	await client.collection(collection).search({ q: "a", queryBy: ["year"] });
 
 	// @ts-expect-error -- fields that are not indexed cannot be queried
-	await client.search(collection, "documents", { q: "a", queryBy: ["notes"] });
+	await client.collection(collection).search({ q: "a", queryBy: ["notes"] });
 
 	// @ts-expect-error -- not a facet
-	await client.search(collection, "documents", { q: "a", queryBy: ["title"], facetBy: ["body"] });
+	await client.collection(collection).search({ q: "a", queryBy: ["title"], facetBy: ["body"] });
 
-	await client.search(collection, "documents", {
+	await client.collection(collection).search({
 		q: "a",
 		queryBy: ["title"],
 		// @ts-expect-error -- strings without `sort: true` cannot be sorted by
 		sortBy: [{ field: "body", order: "asc" }],
 	});
 
-	await client.search(collection, "documents", {
+	await client.collection(collection).search({
 		q: "a",
 		queryBy: ["title"],
 		// @ts-expect-error -- numbers with `sort: false` cannot be sorted by
 		sortBy: [{ field: "views", order: "asc" }],
 	});
 
-	await client.search(collection, "documents", {
+	await client.collection(collection).search({
 		q: "a",
 		queryBy: ["title"],
 		// @ts-expect-error -- a string for a number field
 		filterBy: (f) => f.eq("year", "1900"),
 	});
 
-	await client.search(collection, "documents", {
+	await client.collection(collection).search({
 		q: "a",
 		queryBy: ["title"],
 		// @ts-expect-error -- ids are strings
 		filterBy: (f) => f.eq("id", 1),
 	});
 
-	await client.search(collection, "documents", {
+	await client.collection(collection).search({
 		q: "a",
 		queryBy: ["title"],
 		// @ts-expect-error -- ids only match exactly
 		filterBy: (f) => f.match("id", "1"),
 	});
 
-	await client.search(collection, "documents", {
+	await client.collection(collection).search({
 		q: "a",
 		queryBy: ["title"],
 		// @ts-expect-error -- word and prefix matching only for strings
 		filterBy: (f) => f.startsWith("year", "19"),
 	});
 
-	await client.search(collection, "documents", {
+	await client.collection(collection).search({
 		q: "a",
 		queryBy: ["title"],
 		// @ts-expect-error -- ranges only for numbers
 		filterBy: (f) => f.range("title", { gte: 1 }),
 	});
 
-	await client.search(collection, "documents", {
+	await client.collection(collection).search({
 		q: "a",
 		queryBy: ["title"],
 		// @ts-expect-error -- a range needs a bound
 		filterBy: (f) => f.range("year", {}),
 	});
 
-	await client.search(collection, "documents", {
+	await client.collection(collection).search({
 		q: "a",
 		queryBy: ["title"],
 		filterBy: (f) => {
@@ -273,7 +279,7 @@ export async function invalidFields(): Promise<void> {
 		},
 	});
 
-	await client.search(collection, "documents", {
+	await client.collection(collection).search({
 		q: "a",
 		queryBy: ["title"],
 		// @ts-expect-error -- at most one lower bound
@@ -283,12 +289,12 @@ export async function invalidFields(): Promise<void> {
 
 export async function multiSearch(): Promise<void> {
 	const [results, facets] = await client.multiSearch([
-		defineSearch(collection, "documents", {
+		defineSearch(collection, {
 			q: "vienna",
 			queryBy: ["title"],
 			highlightFields: ["title"],
 		}),
-		defineSearch(collection, "documents", {
+		defineSearch(collection, {
 			q: "*",
 			queryBy: ["title"],
 			filterBy: (f) => f.eq("isPublished", true),
@@ -303,7 +309,7 @@ export async function multiSearch(): Promise<void> {
 }
 
 export async function facets(): Promise<void> {
-	const result = await client.search(collection, "documents", {
+	const result = await client.collection(collection).search({
 		q: "*",
 		queryBy: ["title"],
 		facetBy: [
@@ -321,7 +327,7 @@ export async function facets(): Promise<void> {
 	void result.facetStats.tags;
 
 	/** Fields and objects in the same list. */
-	await client.search(collection, "documents", {
+	await client.collection(collection).search({
 		q: "*",
 		queryBy: ["title"],
 		facetBy: ["year", { field: "tags", sort: "alpha" }],
@@ -330,21 +336,21 @@ export async function facets(): Promise<void> {
 }
 
 export async function invalidFacets(): Promise<void> {
-	await client.search(collection, "documents", {
+	await client.collection(collection).search({
 		q: "*",
 		queryBy: ["title"],
 		// @ts-expect-error -- only strings are sorted alphabetically
 		facetBy: [{ field: "year", sort: "alpha" }],
 	});
 
-	await client.search(collection, "documents", {
+	await client.collection(collection).search({
 		q: "*",
 		queryBy: ["title"],
 		// @ts-expect-error -- only numbers have ranges
 		facetBy: [{ field: "tags", ranges: { a: { lt: 1 } } }],
 	});
 
-	await client.search(collection, "documents", {
+	await client.collection(collection).search({
 		q: "*",
 		queryBy: ["title"],
 		facetBy: ["tags", "year"],
@@ -352,7 +358,7 @@ export async function invalidFacets(): Promise<void> {
 		facetQuery: { field: "year", prefix: "19" },
 	});
 
-	await client.search(collection, "documents", {
+	await client.collection(collection).search({
 		q: "*",
 		queryBy: ["title"],
 		facetBy: ["tags"],
@@ -362,7 +368,7 @@ export async function invalidFacets(): Promise<void> {
 }
 
 export async function facetedSearch(tags: Array<string>): Promise<void> {
-	const result = await client.facetedSearch(collection, "documents", {
+	const result = await client.collection(collection).facetedSearch({
 		q: "*",
 		queryBy: ["title"],
 		facets: {
@@ -377,21 +383,21 @@ export async function facetedSearch(tags: Array<string>): Promise<void> {
 	// @ts-expect-error -- not a facet of this search
 	void result.facets.title;
 
-	await client.facetedSearch(collection, "documents", {
+	await client.collection(collection).facetedSearch({
 		q: "*",
 		queryBy: ["title"],
 		// @ts-expect-error -- not a range of the facet
 		facets: { year: { ranges: { old: { lt: 1900 } }, selected: ["new"] } },
 	});
 
-	await client.facetedSearch(collection, "documents", {
+	await client.collection(collection).facetedSearch({
 		q: "*",
 		queryBy: ["title"],
 		// @ts-expect-error -- a number for a string facet
 		facets: { tags: { mode: "or", selected: [1] } },
 	});
 
-	await client.facetedSearch(collection, "documents", {
+	await client.collection(collection).facetedSearch({
 		q: "*",
 		queryBy: ["title"],
 		// @ts-expect-error -- not a facet field
@@ -400,7 +406,7 @@ export async function facetedSearch(tags: Array<string>): Promise<void> {
 }
 
 export async function groupedSearch(): Promise<void> {
-	const result = await client.groupedSearch(collection, "documents", {
+	const result = await client.collection(collection).groupedSearch({
 		q: "*",
 		queryBy: ["title"],
 		groupBy: ["year", "tags", "persons.name"],
@@ -412,7 +418,7 @@ export async function groupedSearch(): Promise<void> {
 	group.hits[0]?.highlights.title satisfies Array<HighlightSegment> | undefined;
 	result.foundDocuments satisfies number;
 
-	await client.groupedSearch(collection, "documents", {
+	await client.collection(collection).groupedSearch({
 		q: "*",
 		queryBy: ["title"],
 		// @ts-expect-error -- only facet fields
@@ -421,7 +427,7 @@ export async function groupedSearch(): Promise<void> {
 }
 
 export async function excludeFields(): Promise<void> {
-	const result = await client.search(collection, "documents", {
+	const result = await client.collection(collection).search({
 		q: "*",
 		queryBy: ["title"],
 		/** Also fields that are not indexed. */
@@ -433,12 +439,12 @@ export async function excludeFields(): Promise<void> {
 	void result.hits[0]?.document.body;
 
 	const [excluded] = await client.multiSearch([
-		defineSearch(collection, "documents", { q: "*", queryBy: ["title"], excludeFields: ["body"] }),
+		defineSearch(collection, { q: "*", queryBy: ["title"], excludeFields: ["body"] }),
 	]);
 	// @ts-expect-error -- excluded in `defineSearch()`
 	void excluded.hits[0]?.document.body;
 
-	await client.search(collection, "documents", {
+	await client.collection(collection).search({
 		q: "*",
 		queryBy: ["title"],
 		// @ts-expect-error -- nested paths and `id` cannot be excluded
@@ -447,7 +453,7 @@ export async function excludeFields(): Promise<void> {
 }
 
 export async function includeFields(): Promise<void> {
-	const result = await client.search(collection, "documents", {
+	const result = await client.collection(collection).search({
 		q: "*",
 		queryBy: ["title"],
 		includeFields: ["title"],
@@ -457,7 +463,7 @@ export async function includeFields(): Promise<void> {
 	// @ts-expect-error -- not included
 	void result.hits[0]?.document.body;
 
-	const ids = await client.search(collection, "documents", {
+	const ids = await client.collection(collection).search({
 		q: "*",
 		queryBy: ["title"],
 		includeFields: ["id"],
@@ -466,19 +472,19 @@ export async function includeFields(): Promise<void> {
 	// @ts-expect-error -- only the id
 	void ids.hits[0]?.document.title;
 
-	const document = await client.getDocument(collection, "documents", "1");
+	const document = await client.collection(collection).getDocument("1");
 	document?.createdAt satisfies Date | undefined;
 }
 
 export async function facetedSearchWithFacetQuery(): Promise<void> {
-	await client.facetedSearch(collection, "documents", {
+	await client.collection(collection).facetedSearch({
 		q: "*",
 		queryBy: ["title"],
 		facets: { tags: { mode: "or" }, year: { mode: "or" } },
 		facetQuery: { field: "tags", prefix: "Leopold I." },
 	});
 
-	await client.facetedSearch(collection, "documents", {
+	await client.collection(collection).facetedSearch({
 		q: "*",
 		queryBy: ["title"],
 		facets: { tags: { mode: "or" }, year: { mode: "or" } },
@@ -486,7 +492,7 @@ export async function facetedSearchWithFacetQuery(): Promise<void> {
 		facetQuery: { field: "year", prefix: "19" },
 	});
 
-	await client.facetedSearch(collection, "documents", {
+	await client.collection(collection).facetedSearch({
 		q: "*",
 		queryBy: ["title"],
 		facets: { tags: { mode: "or" } },
@@ -496,18 +502,19 @@ export async function facetedSearchWithFacetQuery(): Promise<void> {
 }
 
 const people = defineCollection({
+	name: "people",
 	documentSchema: v.object({ id: v.string(), name: v.string() }),
 	fields: { name: {} },
 });
 
 export async function unionSearch(): Promise<void> {
 	const result = await client.unionSearch([
-		defineSearch(collection, "documents", {
+		defineSearch(collection, {
 			q: "*",
 			queryBy: ["title"],
 			highlightFields: ["title"],
 		}),
-		defineSearch(people, "people", { q: "*", queryBy: ["name"] }),
+		defineSearch(people, { q: "*", queryBy: ["name"] }),
 	]);
 
 	for (const hit of result.hits) {
@@ -523,12 +530,12 @@ export async function unionSearch(): Promise<void> {
 
 	await client.unionSearch([
 		// @ts-expect-error -- Typesense ignores facets in a union search
-		defineSearch(collection, "documents", { q: "*", queryBy: ["title"], facetBy: ["tags"] }),
+		defineSearch(collection, { q: "*", queryBy: ["title"], facetBy: ["tags"] }),
 	]);
 }
 
 export async function fullHighlights(): Promise<void> {
-	const result = await client.search(collection, "documents", {
+	const result = await client.collection(collection).search({
 		q: "a",
 		queryBy: ["title", "body"],
 		highlightFields: ["title", { field: "body", full: true }],
@@ -537,17 +544,143 @@ export async function fullHighlights(): Promise<void> {
 	result.hits[0]?.highlights.body satisfies Array<HighlightSegment> | undefined;
 	result.hits[0]?.highlights.title satisfies Array<HighlightSegment> | undefined;
 
-	await client.search(collection, "documents", {
+	await client.collection(collection).search({
 		q: "a",
 		queryBy: ["title"],
 		// @ts-expect-error -- not in `queryBy`
 		highlightFields: [{ field: "body", full: true }],
 	});
 
-	await client.search(collection, "documents", {
+	await client.collection(collection).search({
 		q: "a",
 		queryBy: ["title"],
 		// @ts-expect-error -- Typesense silently ignores unknown types
 		textMatchType: "best",
 	});
+}
+
+const letters = defineCollection({
+	name: "letters",
+	documentSchema: v.object({
+		id: v.string(),
+		title: v.string(),
+		kind: v.picklist(["letter", "postcard"]),
+		languages: v.array(v.union([v.literal("de"), v.literal("en")])),
+		rating: v.optional(v.picklist([1, 2, 3])),
+		meta: v.optional(v.object({ year: v.pipe(v.number(), v.integer()) })),
+		pages: v.pipe(v.number(), v.integer()),
+	}),
+	fields: {
+		title: {},
+		kind: { facet: true },
+		languages: { facet: true },
+		rating: { facet: true },
+		"meta.year": {},
+		pages: {},
+	},
+	defaultSortingField: "pages",
+});
+
+export const optionalSortingFields = [
+	defineCollection({
+		name: "documents",
+		documentSchema: letters.documentSchema,
+		fields: { rating: {} },
+		// @ts-expect-error -- optional
+		defaultSortingField: "rating",
+	}),
+	defineCollection({
+		name: "documents",
+		documentSchema: letters.documentSchema,
+		fields: { "meta.year": {} },
+		// @ts-expect-error -- in an optional object
+		defaultSortingField: "meta.year",
+	}),
+];
+
+export async function values(input: string): Promise<void> {
+	const params = { q: "*", queryBy: ["title"] } as const;
+
+	const result = await client.collection(letters).search({
+		...params,
+		filterBy: (f) =>
+			f.and(f.eq("kind", "letter"), f.in("languages", ["de", "en"]), f.eq("rating", 1)),
+		facetBy: ["kind", "languages", "rating"],
+	});
+	result.facets.kind[0]?.value satisfies "letter" | "postcard" | undefined;
+	result.facets.languages[0]?.value satisfies "de" | "en" | undefined;
+	/** Typesense returns numbers as strings. */
+	result.facets.rating[0]?.value satisfies string | undefined;
+
+	/** User input needs a check first. */
+	if (v.is(letters.documentSchema.entries.kind, input)) {
+		await client.collection(letters).search({ ...params, filterBy: (f) => f.eq("kind", input) });
+	}
+
+	// @ts-expect-error -- not checked
+	await client.collection(letters).search({ ...params, filterBy: (f) => f.eq("kind", input) });
+
+	// @ts-expect-error -- not an option of the picklist
+	await client.collection(letters).search({ ...params, filterBy: (f) => f.eq("kind", "leter") });
+
+	await client.collection(letters).search({
+		...params,
+		// @ts-expect-error -- not an item of the array
+		filterBy: (f) => f.in("languages", ["de", "fr"]),
+	});
+
+	// @ts-expect-error -- not an option of the numeric picklist
+	await client.collection(letters).search({ ...params, filterBy: (f) => f.eq("rating", 4) });
+
+	const faceted = await client.collection(letters).facetedSearch({
+		...params,
+		facets: { kind: { mode: "or", selected: ["letter"] } },
+	});
+	faceted.facets.kind[0]?.value satisfies "letter" | "postcard" | undefined;
+
+	await client.collection(letters).facetedSearch({
+		...params,
+		// @ts-expect-error -- not an option of the picklist
+		facets: { kind: { mode: "or", selected: ["leter"] } },
+	});
+
+	const grouped = await client.collection(letters).groupedSearch({
+		...params,
+		groupBy: ["kind", "languages"],
+	});
+	grouped.groups[0]!.key satisfies ["letter" | "postcard", Array<"de" | "en">] | [];
+}
+
+export async function uncheckedRequests(): Promise<void> {
+	const request = { collection: letters, name: "letters", params: { q: "*", queryBy: ["nope"] } };
+
+	// @ts-expect-error -- only `defineSearch()` checks the fields
+	await client.multiSearch([request]);
+
+	// @ts-expect-error -- only `defineSearch()` checks the fields
+	await client.unionSearch([request]);
+}
+
+export async function includeAndExclude(): Promise<void> {
+	const params = { q: "*", queryBy: ["title"], excludeFields: ["pages"] } as const;
+
+	// @ts-expect-error -- not both
+	await client.collection(letters).search({ ...params, includeFields: ["title"] });
+
+	await client.collection(letters).groupedSearch({
+		...params,
+		groupBy: ["kind"],
+		// @ts-expect-error -- not both
+		includeFields: ["title"],
+	});
+
+	await client.collection(letters).facetedSearch({
+		...params,
+		facets: {},
+		// @ts-expect-error -- not both
+		includeFields: ["title"],
+	});
+
+	// @ts-expect-error -- not both
+	defineSearch(letters, { ...params, includeFields: ["title"] });
 }

@@ -1,29 +1,45 @@
-import type { Collection, DocumentInputOf } from "./collection.ts";
-import type { TypesenseIndexClient } from "./index-client.ts";
+import type { Collection, CollectionNameOptions, DocumentInputOf } from "./collection.ts";
+import type { CollectionDocuments, ImportOptions, TypesenseIndexClient } from "./index-client.ts";
 
-export interface IndexDocumentsOptions {
+/** The `name` is that of the alias, which is the name of the collection by default. */
+export interface IndexDocumentsOptions extends CollectionNameOptions {
 	client: {
 		collections: Pick<TypesenseIndexClient["collections"], "create" | "delete" | "list">;
 		aliases: Pick<TypesenseIndexClient["aliases"], "upsert">;
-		documents: Pick<TypesenseIndexClient["documents"], "import">;
+		collection: <TCollection extends Collection>(
+			collection: TCollection,
+			options?: CollectionNameOptions,
+		) => Pick<CollectionDocuments<TCollection>, "import">;
 	};
 	/** Timestamp in milliseconds, which the name of the new collection ends with. The default is the current time. */
 	now?: number | undefined;
+	/** Allows replacing the documents with none, which is an error otherwise, like of a source that is not available. */
+	allowEmpty?: boolean | undefined;
+	/** Of the import, like smaller batches for large documents. */
+	importOptions?: Pick<ImportOptions, "batchSize" | "timeout"> | undefined;
 }
+
+/** In the metadata of the collections that `indexDocuments()` creates, so that it never deletes others. */
+const aliasMetadataKey = "typesense_lib_alias";
 
 /**
  * Indexes the documents in a new collection, switches the alias to it, and deletes previous collections, so that search
  * keeps working with the previous documents until all new ones are indexed. Runs must not overlap, because Typesense
- * accepts an alias of a collection that another run has deleted.
+ * accepts an alias of a collection that another run has deleted. Only deletes collections that it created for the alias.
  */
 export async function indexDocuments<TCollection extends Collection>(
 	collection: TCollection,
-	alias: string,
 	/** Like from an async generator that reads a database, so that the documents don't need to fit into memory. */
 	documents: Iterable<DocumentInputOf<TCollection>> | AsyncIterable<DocumentInputOf<TCollection>>,
 	options: IndexDocumentsOptions,
 ): Promise<void> {
-	const { client, now = Date.now() } = options;
+	const {
+		allowEmpty = false,
+		client,
+		importOptions,
+		name: alias = collection.name,
+		now = Date.now(),
+	} = options;
 
 	const next = `${alias}_${String(now)}`;
 	const existing = (await client.collections.list()).map(({ name }) => name);
@@ -34,10 +50,21 @@ export async function indexDocuments<TCollection extends Collection>(
 		);
 	}
 
-	await client.collections.create(next, collection);
+	await client.collections.create(
+		{ ...collection, metadata: { ...collection.metadata, [aliasMetadataKey]: alias } },
+		{ name: next },
+	);
 
 	try {
-		await client.documents.import(collection, next, documents);
+		const { count } = await client
+			.collection(collection, { name: next })
+			.import(documents, importOptions);
+
+		if (count === 0 && !allowEmpty) {
+			throw new Error(
+				`There are no documents to index for "${alias}". Pass \`allowEmpty\` to replace the previous ones anyway.`,
+			);
+		}
 	} catch (error) {
 		/** When this fails as well, the next run deletes the collection. */
 		await client.collections.delete(next).catch(() => undefined);
@@ -48,14 +75,13 @@ export async function indexDocuments<TCollection extends Collection>(
 	/** When this fails, the alias may still have been switched, so the new collection must not be deleted. */
 	await client.aliases.upsert(alias, next);
 
-	const names = (await client.collections.list()).map(({ name }) => name);
-	const previous = names.filter((name) => {
+	const previous = (await client.collections.list()).filter(({ name, metadata }) => {
 		const timestamp = getTimestamp(name, alias);
 
-		return timestamp != null && timestamp < now;
+		return metadata[aliasMetadataKey] === alias && timestamp != null && timestamp < now;
 	});
 
-	await Promise.all(previous.map((name) => client.collections.delete(name)));
+	await Promise.all(previous.map(({ name }) => client.collections.delete(name)));
 }
 
 function getTimestamp(collection: string, alias: string): number | null {
