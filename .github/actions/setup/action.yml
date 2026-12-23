@@ -8,7 +8,7 @@ runs:
     - name: Read bun version
       id: bun-version
       shell: bash
-      run: echo "version=$(jq -r '.devEngines.packageManager.version' package.json)" >> "$GITHUB_OUTPUT"
+      run: echo "version=$(jq -r '.devEngines.packageManager[] | select(.name == "bun").version' package.json)" >> "$GITHUB_OUTPUT"
 
     - name: Set up bun
       uses: oven-sh/setup-bun@v2
