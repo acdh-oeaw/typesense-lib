@@ -141,7 +141,7 @@ export async function search(): Promise<void> {
 		facetBy: ["tags", "year", "persons.name"],
 		sortBy: [
 			{ field: "title", order: "asc" },
-			{ field: "year", order: "desc" },
+			{ field: "year", order: "desc", missingValues: "first" },
 			{ field: "location", from: [48.2, 16.4], order: "asc" },
 		],
 		highlightFields: ["body", "tags", "persons.name", "persons.hobbies"],
@@ -190,6 +190,13 @@ export async function queryOptions(): Promise<void> {
 }
 
 export async function invalidFields(): Promise<void> {
+	await client.collection(collection).search({
+		q: "a",
+		queryBy: ["title"],
+		// @ts-expect-error -- all documents have a relevance
+		sortBy: [{ field: "_text_match", order: "desc", missingValues: "first" }],
+	});
+
 	await client.collection(collection).search({
 		q: "a",
 		queryBy: ["title"],

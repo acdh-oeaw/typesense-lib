@@ -46,8 +46,32 @@ const result = await client.collection(lettersCollection).search({
 });
 ```
 
+Typesense removes `null` from indexed fields when it stores a document. Results have it again for a field that must exist,
+like `v.nullable()`, and leave out one that can be missing, like `v.nullish()`.
+
 Results only contain the fields of the document schema: `v.object()` removes others that are stored, without an error, so
 add all fields that an app needs, like when it offers documents as a download.
+
+### Browser bundles
+
+`defineCollection()` runs when its module is loaded, so importing anything from that module in a client component, like
+the options of a picklist to validate search params, can add this library and Valibot to the browser bundle. Rollup
+removes a definition that is not used, but not all bundlers do. Keep such constants in their own module, which the
+definition imports:
+
+```ts
+// letter-kinds.ts, which client components can import
+export const letterKinds = ["letter", "postcard"] as const;
+
+// letters-collection.ts, only for the server
+import { letterKinds } from "./letter-kinds.ts";
+
+export const lettersCollection = defineCollection({
+	name: "letters",
+	documentSchema: v.object({ id: v.string(), kind: v.picklist(letterKinds) }),
+	fields: { kind: { facet: true } },
+});
+```
 
 ## Clients
 
@@ -70,13 +94,29 @@ definition, like for each environment: `client.collection(lettersCollection, { n
 
 `indexDocuments()` indexes into a new collection, like `letters_1767225600000`, then switches an alias to it, so search
 keeps working meanwhile, and deletes the previous collections that it created. It fails without documents, unless
-`allowEmpty` is set, and for documents that don't match the schema, which keeps the previous ones. Runs must not overlap. Pass an async generator for documents
+`allowEmpty` is set, and for documents that don't match the schema, which keeps the previous ones. Pass an async generator for documents
 that don't fit into memory:
 
 ```ts
 await indexDocuments(lettersCollection, letters, {
 	client: createTypesenseIndexClient({ url, apiKey }),
 });
+```
+
+Avoid runs that overlap, because each indexes all documents. When they do, like when several server processes update the
+index, the one that started last wins, and an earlier one that it overtakes resolves without switching the alias to its
+own documents.
+
+`metadata` is stored with the new collection, in addition to that of the definition. With the revision of the content, an
+app can skip indexing when nothing changed. `collections.retrieve()` also accepts the alias, and needs a key with the
+action `collections:get` for it:
+
+```ts
+const info = await indexClient.collections.retrieve(lettersCollection.name);
+
+if (info?.metadata.revision !== revision) {
+	await indexDocuments(lettersCollection, letters, { client: indexClient, metadata: { revision } });
+}
 ```
 
 When the alias already points to a collection that something else created, like a previous indexing script, that
@@ -95,6 +135,22 @@ collections, so an index key can switch any alias on the server. Keep it as safe
 
 An app and its collection usually change at different times, so add fields and index before deploying code that uses them,
 and remove fields after deploying code that no longer does.
+
+### Collections without an alias
+
+For a collection with a fixed name, like one that another application writes to, and an app only creates for development
+and tests, the index client has two helpers. Both also need the action `collections:get`:
+
+```ts
+/** Keeps a collection or alias that exists, also when its fields differ, which `collections.verify()` tells. */
+await indexClient.collections.create(lettersCollection, { ifNotExists: true });
+
+/** Deletes the collection with its documents, if it exists, and creates it again. Throws for an alias. */
+await indexClient.collections.reset(lettersCollection);
+```
+
+`collections.delete()` throws a `CollectionNotFoundError` for a collection that does not exist. Typesense also accepts the
+name of an alias, and then deletes the collection behind it.
 
 ### Collections that are indexed elsewhere
 
@@ -132,6 +188,14 @@ Typesense weighs the fields of `queryBy` by their order, unless they have a `wei
 options for their field, like `{ field: "body", prefix: false, typos: 1 }`. Options like `prioritizeTokenPosition` and
 `textMatchType` change the ranking, and `dropTokensThreshold: 0` only finds documents with all words of the query.
 
+Results have `found`, `page`, `perPage` and `totalPages` for a pagination.
+
+Documents without a value for a field of `sortBy` are sorted last, except for a string in `desc` order, where they are
+first. `{ field: "year", order: "desc", missingValues: "first" }` changes that.
+
+`additionalParams` sends params that the client does not support yet. It throws for one that the client sets itself, like
+`sort_by` together with `sortBy`.
+
 `lettersCollection.sortFields`, and the lists of the other kinds, contain the same fields at runtime, like for the
 options of a select. A filter on two fields in arrays of objects, like `persons.name` and `persons.hobbies`, matches
 documents where the values are in different objects, because Typesense indexes each field as one array.
@@ -153,7 +217,10 @@ const result = await client.collection(lettersCollection).facetedSearch({
 
 Each facet returns at most `maxFacetValues` values, and `result.facetHasMore` whether there are more, like for a "show
 more" link. Range facets return all their ranges, in their order. `facetedSearch()` also counts selected values outside
-the most frequent ones, after the others. `facetQuery` filters the values of a string facet by what users type, like
+the most frequent ones, after the others, and those that no document has, with a count of 0. It leaves out a selected
+value that is only written differently from a counted one, like "NEWS" for "news", which Typesense treats as the same. With
+`addSelectedValues: false`, it only returns values that documents have, like when selected values come from a URL.
+`facetQuery` filters the values of a string facet by what users type, like
 a search box for a facet with many values, and counts them like the facet.
 
 `searchAll()` returns the hits of all pages, like to download the results of a search, and requests each page when the
@@ -225,6 +292,53 @@ const client = createTypesenseSearchClient({ url, apiKey, attemptTimeout: 3000 }
 await client.collection(lettersCollection).search(params, { retries: 0, signal });
 ```
 
+### Caching
+
+The clients don't cache anything, unlike the official one with `cacheSearchResultsForSeconds`. Prefer the cache of your
+framework around the function that searches, which also saves validating the results.
+
+Otherwise, pass a custom `fetch`, which clients call with a URL as a string, and options with `method`, `headers`, `body`
+and `signal`. Searches are `GET` or `POST` requests, so the key of a cache needs the `body`:
+
+```ts
+const maxAge = 60_000;
+const maxEntries = 500;
+const cache = new Map<string, { body: string; expires: number }>();
+
+const client = createTypesenseSearchClient({
+	url,
+	apiKey,
+	async fetch(input, init) {
+		const key = JSON.stringify([input, init?.body]);
+		const cached = cache.get(key);
+
+		if (cached != null && cached.expires > Date.now()) {
+			return new Response(cached.body);
+		}
+
+		const response = await fetch(input, init);
+
+		if (!response.ok) {
+			return response;
+		}
+
+		const body = await response.text();
+		cache.delete(key);
+		cache.set(key, { body, expires: Date.now() + maxAge });
+
+		if (cache.size > maxEntries) {
+			cache.delete(cache.keys().next().value!);
+		}
+
+		return new Response(body);
+	},
+});
+```
+
+Only use such a `fetch` for a search client, with a cache for each API key. Typesense responds to a failed search of
+`multiSearch()` and `facetedSearch()` with status 200, so its error is cached too. Typesense also has a cache on the
+server, with `additionalParams: { use_cache: true }`.
+
 ## Errors
 
 Clients throw a `CollectionNotFoundError`, like before the first indexing, a `TypesenseConflictError` when creating
@@ -232,7 +346,7 @@ something that exists, or a `TypesenseImportError` with the documents that faile
 is for a value that Typesense cannot filter by, like one with a backtick, so handle it when filtering by user input.
 Selected facet values don't throw: they match without the backtick, which Typesense ignores in strings, and blank ones match
 nothing. `getDocument()` returns `null` for such an ID. A
-`FieldSchemaError` is a bug in the definition of a collection. Other failed requests throw a subclass of `RequestError`, like `HttpError`,
+`FieldSchemaError` is a bug in the definition of a collection. Other failed requests throw a subclass of `RequestError`, like `HttpError`, whose message includes that of Typesense,
 `TimeoutError`, or `ValidationError` for a document in a result that doesn't match the document schema, and `isServiceUnavailableError()` tells whether retrying later may succeed.
 
 ## Related records
@@ -281,6 +395,8 @@ that Typesense then adds to the results. Instead:
 | Analytics, conversations, natural language and image search   | The HTTP API                                                                                                                                     |
 | Fields with `v.intersect()`, `v.lazy()` or `v.record()`       | An object schema with the fields. Types may accept the others, but `defineCollection()` throws                                                   |
 | Values of different types in a field, like `string \| number` | A field for each type                                                                                                                            |
+| Several nodes of a cluster                                    | A load balancer in front of them. Clients accept one `url`, which retries also use                                                               |
+| Caching results                                               | A cache of the app or its framework, or a custom `fetch`, see "Caching" in the readme                                                            |
 
 ## Coding agents
 

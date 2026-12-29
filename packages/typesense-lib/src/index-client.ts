@@ -7,22 +7,24 @@ import {
 	type Collection,
 	type CollectionMetadata,
 	type CollectionNameOptions,
+	createDocumentParser,
 	type DocumentInputOf,
 	type FieldSelection,
 	type Fields,
 	getCollectionSchema,
 	type HitDocument,
 	type IncludeField,
-	selectDocumentSchema,
 } from "./collection.ts";
 import {
 	createIssuesHandler,
 	getId,
+	ignoreCollectionNotFound,
 	type ImportFailure,
 	isNotFound,
 	mapErrors,
 	type OnInvalidDocument,
 	parseResponseWith,
+	TypesenseConflictError,
 	TypesenseImportError,
 } from "./errors.ts";
 import { buildFilter, type Condition, type FilterBuilder } from "./filter.ts";
@@ -50,6 +52,14 @@ export interface FieldDifference {
 export interface Alias {
 	name: string;
 	collectionName: string;
+}
+
+export interface CreateCollectionOptions extends CollectionNameOptions {
+	/**
+	 * Keeps a collection or alias that exists with the name, also when its fields differ, which `verify()` tells. Also
+	 * needs the action `collections:get`.
+	 */
+	ifNotExists?: boolean | undefined;
 }
 
 export interface ImportOptions {
@@ -118,8 +128,15 @@ export interface TypesenseIndexClient {
 		options?: CollectionNameOptions,
 	) => CollectionDocuments<TCollection>;
 	collections: {
-		/** Throws a `TypesenseConflictError` when a collection with the name exists. */
-		create: (collection: Collection, options?: CollectionNameOptions) => Promise<void>;
+		/** Throws a `TypesenseConflictError` when a collection with the name exists, unless `ifNotExists` is set. */
+		create: (collection: Collection, options?: CreateCollectionOptions) => Promise<void>;
+		/**
+		 * Deletes the collection with all its documents, if it exists, and creates it again, like for tests. Searches fail in
+		 * between, so use `indexDocuments()` for a collection that an app searches. Throws for the name of an alias, rather
+		 * than deleting the collection behind it. Also needs the actions `collections:get` and `collections:delete`.
+		 */
+		reset: (collection: Collection, options?: CollectionNameOptions) => Promise<void>;
+		/** Also accepts an alias, for the collection behind it. Needs the action `collections:get`. */
 		retrieve: (name: string) => Promise<CollectionInfo | null>;
 		/**
 		 * Compares the fields of the definition with those on the server, like in CI for a collection that something else
@@ -133,6 +150,10 @@ export interface TypesenseIndexClient {
 		) => Promise<Array<FieldDifference>>;
 		/** The collections that the API key has access to. */
 		list: () => Promise<Array<CollectionInfo>>;
+		/**
+		 * Throws a `CollectionNotFoundError` when the collection does not exist. For the name of an alias, Typesense deletes
+		 * the collection behind it.
+		 */
 		delete: (name: string) => Promise<void>;
 	};
 	aliases: {
@@ -403,7 +424,7 @@ export function createTypesenseIndexClient(options: ClientOptions): TypesenseInd
 					onInvalidDocument,
 					timeout = defaultBulkTimeout,
 				} = exportOptions;
-				const documentSchema = selectDocumentSchema(collection, { includeFields });
+				const parseDocument = createDocumentParser(collection, { includeFields });
 				const parameters = {
 					filter_by: buildFilter(filterBy) ?? undefined,
 					include_fields:
@@ -419,7 +440,7 @@ export function createTypesenseIndexClient(options: ClientOptions): TypesenseInd
 						{ method: "GET", url },
 						() => JSON.parse(line) as unknown,
 					);
-					const result = v.safeParse(documentSchema, document);
+					const result = parseDocument(document);
 
 					if (result.success) {
 						/** The types pick the included fields, which the schema validates. */
@@ -434,43 +455,94 @@ export function createTypesenseIndexClient(options: ClientOptions): TypesenseInd
 		};
 	}
 
+	async function createCollection(collection: Collection, name: string): Promise<void> {
+		await mapErrors(
+			request(endpoint("/collections"), {
+				method: "post",
+				fetch,
+				headers,
+				json: getCollectionSchema(name, collection),
+				responseType: "void",
+			}),
+		);
+	}
+
+	async function retrieveCollection(name: string): Promise<CollectionInfo | null> {
+		try {
+			const { data } = await request(
+				endpoint(`/collections/${segment(name)}`, { exclude_fields: "fields" }),
+				{
+					fetch,
+					headers,
+					responseType: "json",
+					schema: collectionInfoSchema,
+				},
+			);
+
+			return data;
+		} catch (error) {
+			if (isNotFound(error)) {
+				return null;
+			}
+
+			throw error;
+		}
+	}
+
+	async function deleteCollection(name: string): Promise<void> {
+		await mapErrors(
+			request(endpoint(`/collections/${segment(name)}`), {
+				method: "delete",
+				fetch,
+				headers,
+				responseType: "void",
+			}),
+			name,
+		);
+	}
+
 	return {
 		collection: getDocuments,
 
 		collections: {
-			async create(collection, { name = collection.name } = {}) {
-				await mapErrors(
-					request(endpoint("/collections"), {
-						method: "post",
-						fetch,
-						headers,
-						json: getCollectionSchema(name, collection),
-						responseType: "void",
-					}),
-				);
-			},
+			async create(collection, { ifNotExists = false, name = collection.name } = {}) {
+				if (!ifNotExists) {
+					await createCollection(collection, name);
+					return;
+				}
 
-			async retrieve(name) {
+				/** Typesense would create a collection with the name of an alias, which then hides the alias. */
+				if ((await retrieveCollection(name)) != null) {
+					return;
+				}
+
 				try {
-					const { data } = await request(
-						endpoint(`/collections/${segment(name)}`, { exclude_fields: "fields" }),
-						{
-							fetch,
-							headers,
-							responseType: "json",
-							schema: collectionInfoSchema,
-						},
-					);
-
-					return data;
+					await createCollection(collection, name);
 				} catch (error) {
-					if (isNotFound(error)) {
-						return null;
+					/** Something else created it in the meantime. */
+					if (!(error instanceof TypesenseConflictError)) {
+						throw error;
 					}
-
-					throw error;
 				}
 			},
+
+			async reset(collection, { name = collection.name } = {}) {
+				const existing = await retrieveCollection(name);
+
+				if (existing != null && existing.name !== name) {
+					throw new Error(
+						`Cannot reset "${name}", which is an alias of the collection "${existing.name}".`,
+					);
+				}
+
+				if (existing != null) {
+					await ignoreCollectionNotFound(deleteCollection(name));
+				}
+
+				await createCollection(collection, name);
+			},
+
+			retrieve: retrieveCollection,
 
 			async verify(collection, { name = collection.name } = {}) {
 				const { data } = await mapErrors(
@@ -497,17 +569,7 @@ export function createTypesenseIndexClient(options: ClientOptions): TypesenseInd
 				return data;
 			},
 
-			async delete(name) {
-				await mapErrors(
-					request(endpoint(`/collections/${segment(name)}`), {
-						method: "delete",
-						fetch,
-						headers,
-						responseType: "void",
-					}),
-					name,
-				);
-			},
+			delete: deleteCollection,
 		},
 
 		aliases: {

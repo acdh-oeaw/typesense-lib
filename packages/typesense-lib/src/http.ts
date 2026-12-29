@@ -3,7 +3,10 @@ import type { Fetch } from "./request/request.ts";
 export interface ClientOptions {
 	url: string;
 	apiKey: string;
-	/** For tests. */
+	/**
+	 * Replaces the global `fetch` for all requests, like to cache the responses of searches, or for tests. Receives a URL,
+	 * and options with the `method`, `headers`, `body` and `signal`. Called again for each retry.
+	 */
 	fetch?: Fetch | undefined;
 }
 
