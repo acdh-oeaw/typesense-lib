@@ -246,6 +246,39 @@ describe("documents", () => {
 		expect(calls).toHaveLength(0);
 	});
 
+	test("exports the documents that match the filter", async () => {
+		const { fetch, calls } = createFakeFetch([text([{ id: "1", title: "Vienna" }]), text([])]);
+		const documents = createTypesenseIndexClient({
+			url: "http://typesense",
+			apiKey: "key",
+			fetch,
+		}).collection(collection);
+
+		await Array.fromAsync(documents.export({ filterBy: (f) => f.eq("title", "Vienna") }));
+		await Array.fromAsync(documents.export({ filterBy: () => null }));
+
+		expect(calls[0]!.url.searchParams.get("filter_by")).toBe("title:=`Vienna`");
+		expect(calls[1]!.url.searchParams.has("filter_by")).toBe(false);
+	});
+
+	test("leaves out and reports invalid documents with `onInvalidDocument`", async () => {
+		const { fetch } = createFakeFetch([text([{ id: "1" }, { id: "2", title: "Graz" }])]);
+		const client = createTypesenseIndexClient({ url: "http://typesense", apiKey: "key", fetch });
+		const ids: Array<string | undefined> = [];
+
+		const documents = await Array.fromAsync(
+			client.collection(collection).export({
+				onInvalidDocument: ({ id, error }) => {
+					expect(error).toBeInstanceOf(ValidationError);
+					ids.push(id);
+				},
+			}),
+		);
+
+		expect(documents).toStrictEqual([{ id: "2", title: "Graz" }]);
+		expect(ids).toStrictEqual(["1"]);
+	});
+
 	test("exports validated documents", async () => {
 		const { fetch } = createFakeFetch([text([{ id: "1", title: "Vienna", extra: true }])]);
 		const client = createTypesenseIndexClient({ url: "http://typesense", apiKey: "key", fetch });
@@ -385,5 +418,67 @@ describe("documents", () => {
 
 		expect(calls[0]!.url.searchParams.get("include_fields")).toBe("id");
 		expect(documents).toStrictEqual([{ id: "1" }]);
+	});
+});
+
+describe("collections.verify", () => {
+	const definition = defineCollection({
+		name: "places",
+		documentSchema: v.object({
+			id: v.string(),
+			title: v.string(),
+			tags: v.array(v.string()),
+			year: v.optional(v.pipe(v.number(), v.integer())),
+		}),
+		fields: { title: { sort: true, stem: true }, tags: { facet: true }, year: {} },
+	});
+
+	test("returns no differences for options that the definition does not depend on", async () => {
+		const { fetch, calls } = createFakeFetch([
+			json({
+				fields: [
+					{ name: "title", type: "string", sort: true, stem: true, facet: true, locale: "de" },
+					{ name: "tags", type: "string[]", facet: true },
+					{ name: "year", type: "int64", sort: true },
+					{ name: "other", type: "string" },
+				],
+			}),
+		]);
+		const client = createTypesenseIndexClient({ url: "http://typesense", apiKey: "key", fetch });
+
+		expect(await client.collections.verify(definition, { name: "places-2" })).toStrictEqual([]);
+		expect(calls[0]!.url.pathname).toBe("/collections/places-2");
+	});
+
+	test("returns fields that are missing, and options that differ", async () => {
+		const { fetch } = createFakeFetch([
+			json({
+				fields: [
+					{ name: "title", type: "string", optional: true },
+					{ name: "year", type: "int32", sort: false, optional: true },
+				],
+			}),
+		]);
+		const client = createTypesenseIndexClient({ url: "http://typesense", apiKey: "key", fetch });
+
+		expect(await client.collections.verify(definition)).toStrictEqual([
+			{ field: "title", option: "optional", expected: false, actual: true },
+			{ field: "title", option: "sort", expected: true, actual: false },
+			{ field: "title", option: "stem", expected: true, actual: false },
+			{ field: "tags", option: "type", expected: "string[]", actual: null },
+			{ field: "year", option: "type", expected: "int64", actual: "int32" },
+			{ field: "year", option: "sort", expected: true, actual: false },
+		]);
+	});
+
+	test("throws a `CollectionNotFoundError` for a missing collection", async () => {
+		const { fetch } = createFakeFetch([json({ message: "Collection not found" }, 404)]);
+		const client = createTypesenseIndexClient({ url: "http://typesense", apiKey: "key", fetch });
+
+		const reason: unknown = await client.collections
+			.verify(definition)
+			.catch((error: unknown) => error);
+
+		expect(reason).toBeInstanceOf(CollectionNotFoundError);
 	});
 });

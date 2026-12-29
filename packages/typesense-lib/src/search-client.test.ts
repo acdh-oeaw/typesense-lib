@@ -4,7 +4,7 @@ import * as v from "valibot";
 
 import { AbortError, HttpError, TimeoutError, ValidationError } from "./request/errors.ts";
 import { defineCollection } from "./collection.ts";
-import { CollectionNotFoundError } from "./errors.ts";
+import { CollectionNotFoundError, type InvalidDocument } from "./errors.ts";
 import { createFakeFetch, json } from "./fake-fetch.ts";
 import { highlightEndTag as end, highlightStartTag as start } from "./highlight.ts";
 import { createTypesenseSearchClient, defineSearch } from "./search-client.ts";
@@ -916,7 +916,9 @@ describe("groupedSearch", () => {
 describe("facetedSearch with selected values outside the most frequent ones", () => {
 	test("counts them by their own searches, after the others", async () => {
 		const { fetch, calls } = createFakeFetch([
-			json({ results: [facetResponse("tags", ["city"]), facetResponse("tags", ["art", "city"])] }),
+			json({
+				results: [facetResponse("tags", ["city"]), facetResponse("tags", ["art", "city", "dog"])],
+			}),
 			json({ results: [{ ...response, found: 3, hits: [] }] }),
 		]);
 		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
@@ -928,6 +930,7 @@ describe("facetedSearch with selected values outside the most frequent ones", ()
 				tags: { mode: "or", selected: ["city", "zoo"] },
 				year: { mode: "and", selected: [1900] },
 			},
+			maxFacetValues: 2,
 		});
 
 		expect(calls).toHaveLength(2);
@@ -945,7 +948,7 @@ describe("facetedSearch with selected values outside the most frequent ones", ()
 		const selected = Array.from({ length: 60 }, (_, index) => `tag-${String(index)}`);
 		const count = { ...response, found: 3, hits: [] };
 		const { fetch, calls } = createFakeFetch([
-			json({ results: [facetResponse("tags", []), facetResponse("tags", ["city"])] }),
+			json({ results: [facetResponse("tags", []), facetResponse("tags", ["city", "dog"])] }),
 			json({ results: Array.from({ length: 50 }, () => count) }),
 			json({ results: Array.from({ length: 10 }, () => count) }),
 		]);
@@ -955,10 +958,81 @@ describe("facetedSearch with selected values outside the most frequent ones", ()
 			q: "*",
 			queryBy: ["title"],
 			facets: { tags: { mode: "or", selected: [...selected, "tag-0"] } },
+			maxFacetValues: 1,
 		});
 
 		expect(calls).toHaveLength(3);
 		expect(result.facets.tags.map(({ value }) => value)).toStrictEqual(["city", ...selected]);
+	});
+
+	test("needs no further request for values that no document has, when all values were returned", async () => {
+		const { fetch, calls } = createFakeFetch([
+			json({ results: [facetResponse("tags", []), facetResponse("tags", ["art", "city"])] }),
+		]);
+		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
+
+		const result = await client.collection(collection).facetedSearch({
+			q: "*",
+			queryBy: ["title"],
+			facets: { tags: { mode: "or", selected: ["zoo", "city", "dog"] } },
+		});
+
+		expect(calls).toHaveLength(1);
+		expect(result.facets.tags).toStrictEqual([
+			{ value: "art", count: 1 },
+			{ value: "city", count: 1 },
+			{ value: "zoo", count: 0 },
+			{ value: "dog", count: 0 },
+		]);
+	});
+
+	test("counts values that Typesense may match with a returned one that is written differently", async () => {
+		const { fetch, calls } = createFakeFetch([
+			json({ results: [facetResponse("tags", []), facetResponse("tags", ["Café", "Straße"])] }),
+			json({
+				results: [
+					{ ...response, found: 3, hits: [] },
+					{ ...response, found: 4, hits: [] },
+				],
+			}),
+		]);
+		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
+
+		const result = await client.collection(collection).facetedSearch({
+			q: "*",
+			queryBy: ["title"],
+			facets: { tags: { mode: "or", selected: ["cafe", "zoo", "strasse"] } },
+		});
+
+		expect(calls).toHaveLength(2);
+		expect(result.facets.tags.slice(2)).toStrictEqual([
+			{ value: "cafe", count: 3 },
+			{ value: "zoo", count: 0 },
+			{ value: "strasse", count: 4 },
+		]);
+	});
+
+	test("has no results for values that Typesense cannot filter by, rather than an error", async () => {
+		const { fetch, calls } = createFakeFetch([
+			json({ results: [facetResponse("tags", []), facetResponse("tags", ["art", "city"])] }),
+		]);
+		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
+
+		const result = await client.collection(collection).facetedSearch({
+			q: "*",
+			queryBy: ["title"],
+			facets: { tags: { mode: "or", selected: ["`"] }, year: { mode: "and", selected: [NaN] } },
+			maxFacetValues: 1,
+		});
+
+		expect(calls).toHaveLength(1);
+		expect(JSON.parse(calls[0]!.body!)).toMatchObject({
+			searches: [{ filter_by: "(id:=[] && id:=[])" }, { filter_by: "id:=[]" }],
+		});
+		expect(result.facets.tags).toStrictEqual([
+			{ value: "art", count: 1 },
+			{ value: "`", count: 0 },
+		]);
 	});
 
 	test("needs no further request when they are all counted", async () => {
@@ -993,6 +1067,157 @@ describe("getDocument", () => {
 		expect(calls[0]!.url.searchParams.get("filter_by")).toBe("id:=`1`");
 		expect(calls[1]!.url.searchParams.get("filter_by")).toBe("id:=`a,b`");
 		expect(calls[0]!.url.searchParams.get("per_page")).toBe("1");
+	});
+});
+
+test("getDocument returns `null` for ids that Typesense cannot filter by, without a request", async () => {
+	const { fetch, calls } = createFakeFetch([]);
+	const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
+
+	expect(await client.collection(collection).getDocument("a`b")).toBeNull();
+	expect(await client.collection(collection).getDocument("")).toBeNull();
+	expect(calls).toHaveLength(0);
+});
+
+test("multiSearch returns no results without searches, and sends no request", async () => {
+	const { fetch, calls } = createFakeFetch([]);
+	const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
+
+	expect(await client.multiSearch([])).toStrictEqual([]);
+	expect(calls).toHaveLength(0);
+});
+
+describe("searchAll", () => {
+	const hits = (from: number, count: number) =>
+		Array.from({ length: count }, (_, index) => {
+			return { document: { ...document, id: String(from + index) } };
+		});
+
+	test("requests each page when the iteration needs it", async () => {
+		const { fetch, calls } = createFakeFetch([
+			json({ ...response, found: 251, hits: hits(0, 250) }),
+			json({ ...response, found: 251, page: 2, hits: hits(250, 1) }),
+		]);
+		const client = createTypesenseSearchClient({ url: "http://typesense", apiKey: "key", fetch });
+		const ids: Array<string> = [];
+
+		for await (const hit of client
+			.collection(collection)
+			.searchAll({ q: "*", queryBy: ["title"], filterBy: (f) => f.eq("tags", "city") })) {
+			ids.push(hit.document.id);
+			expect(calls).toHaveLength(ids.length <= 250 ? 1 : 2);
+		}
+
+		expect(ids).toStrictEqual(Array.from({ length: 251 }, (_, index) => String(index)));
+		expect(calls.map(({ url }) => url.searchParams.get("page"))).toStrictEqual(["1", "2"]);
+		expect(calls[1]!.url.searchParams.get("per_page")).toBe("250");
+		expect(calls[1]!.url.searchParams.get("filter_by")).toBe("tags:=`city`");
+	});
+
+	test("continues after a page with invalid documents, and stops without any", async () => {
+		const { fetch, calls } = createFakeFetch([
+			json({ ...response, found: 251, hits: [{ document: { id: "0" } }] }),
+			json({ ...response, found: 251, page: 2, hits: hits(250, 1) }),
+			json({ ...response, found: 0, hits: [] }),
+		]);
+		const client = createTypesenseSearchClient({
+			url: "http://typesense",
+			apiKey: "key",
+			fetch,
+			onInvalidDocument: () => undefined,
+		});
+		const params = { q: "*", queryBy: ["title"] } as const;
+
+		const found = await Array.fromAsync(client.collection(collection).searchAll(params));
+		const none = await Array.fromAsync(client.collection(collection).searchAll(params));
+
+		expect(found.map((hit) => hit.document.id)).toStrictEqual(["250"]);
+		expect(none).toStrictEqual([]);
+		expect(calls).toHaveLength(3);
+	});
+});
+
+describe("onInvalidDocument", () => {
+	const mixed = { ...response, found: 2, hits: [{ document: { id: "2" } }, { document }] };
+	const params = { q: "*", queryBy: ["title"] } as const;
+
+	test("leaves out and reports invalid documents of all kinds of searches", async () => {
+		const { fetch } = createFakeFetch([
+			json(mixed),
+			json({
+				...mixed,
+				hits: [],
+				grouped_hits: [{ group_key: ["a"], found: 2, hits: mixed.hits }],
+			}),
+			json({ results: [mixed] }),
+			json({ results: [mixed] }),
+			json({ ...mixed, hits: mixed.hits.map((hit) => ({ ...hit, search_index: 0 })) }),
+		]);
+		const invalid: Array<InvalidDocument> = [];
+		const client = createTypesenseSearchClient({
+			url: "http://typesense",
+			apiKey: "key",
+			fetch,
+			onInvalidDocument: (document) => invalid.push(document),
+		});
+		const search = client.collection(collection, { name: "other" });
+		const request = defineSearch(collection, params, { name: "other" });
+
+		const result = await search.search(params);
+		const grouped = await search.groupedSearch({ ...params, groupBy: ["tags"] });
+		const faceted = await search.facetedSearch({ ...params, facets: {} });
+		const [multi] = await client.multiSearch([request]);
+		const union = await client.unionSearch([request]);
+
+		expect(result.found).toBe(2);
+		for (const { hits } of [result, grouped.groups[0]!, faceted, multi, union]) {
+			expect(hits.map((hit) => hit.document.id)).toStrictEqual(["1"]);
+		}
+		expect(union.hits[0]!.searchIndex).toBe(0);
+		expect(invalid).toHaveLength(5);
+		for (const { collection, id, error } of invalid) {
+			expect([collection, id]).toStrictEqual(["other", "2"]);
+			expect(error).toBeInstanceOf(ValidationError);
+			expect(error.issues.length).toBeGreaterThan(0);
+		}
+	});
+
+	test("the function of a search replaces that of the client, and can throw", async () => {
+		const { fetch } = createFakeFetch([json(mixed)]);
+		const client = createTypesenseSearchClient({
+			url: "http://typesense",
+			apiKey: "key",
+			fetch,
+			onInvalidDocument: () => undefined,
+		});
+
+		const reason: unknown = await client
+			.collection(collection)
+			.search(params, {
+				onInvalidDocument: ({ error }) => {
+					throw error;
+				},
+			})
+			.catch((error: unknown) => error);
+
+		expect(reason).toBeInstanceOf(ValidationError);
+	});
+
+	test("does not apply to `getDocument()`, whose `null` means that there is no document", async () => {
+		const { fetch } = createFakeFetch([json({ ...response, hits: [{ document: { id: "2" } }] })]);
+		const client = createTypesenseSearchClient({
+			url: "http://typesense",
+			apiKey: "key",
+			fetch,
+			onInvalidDocument: () => undefined,
+		});
+
+		const reason: unknown = await client
+			.collection(collection)
+			.getDocument("2")
+			.catch((error: unknown) => error);
+
+		expect(reason).toBeInstanceOf(ValidationError);
 	});
 });
 
@@ -1064,6 +1289,47 @@ describe("search options", () => {
 		await client.unionSearch([defineSearch(collection, params)]);
 
 		expect(calls).toHaveLength(4);
+	});
+
+	test("retries as often as the search, or else the client, asks for", async () => {
+		const unavailable = () => new Response(null, { status: 503, headers: { "retry-after": "0" } });
+		const params = { q: "*", queryBy: ["title"] } as const;
+		const { fetch, calls } = createFakeFetch(Array.from({ length: 6 }, unavailable));
+		const options = { url: "http://typesense", apiKey: "key", fetch };
+		const count = async (search: () => Promise<unknown>) => {
+			const before = calls.length;
+			await search().catch(() => undefined);
+			return calls.length - before;
+		};
+
+		const byDefault = createTypesenseSearchClient(options).collection(collection);
+		const once = createTypesenseSearchClient({ ...options, retries: 0 }).collection(collection);
+
+		expect(await count(() => byDefault.search(params, { retries: undefined }))).toBe(3);
+		expect(await count(() => once.search(params))).toBe(1);
+		expect(await count(() => once.search(params, { retries: 1 }))).toBe(2);
+	});
+
+	test("retries an attempt that hangs after the `attemptTimeout`", async () => {
+		let attempts = 0;
+		const client = createTypesenseSearchClient({
+			url: "http://typesense",
+			apiKey: "key",
+			attemptTimeout: 10,
+			fetch: (_input, init) =>
+				++attempts > 1
+					? Promise.resolve(json(response))
+					: new Promise((_resolve, reject) => {
+							init!.signal!.addEventListener("abort", () => {
+								reject(init!.signal!.reason as Error);
+							});
+						}),
+		});
+
+		const result = await client.collection(collection).search({ q: "*", queryBy: ["title"] });
+
+		expect(result.found).toBe(1);
+		expect(attempts).toBe(2);
 	});
 
 	test("times out after the `timeout` of the options", async () => {

@@ -4,7 +4,13 @@ import * as v from "valibot";
 
 import { defineCollection, type DocumentInputOf, type DocumentOf } from "./collection.ts";
 import type { HighlightSegment } from "./highlight.ts";
-import { defineSearch, type TypesenseSearchClient } from "./search-client.ts";
+import { type FacetsOf, getFacetFilter } from "./facets.ts";
+import {
+	type DefinedSearchRequest,
+	defineSearch,
+	type ResultOf,
+	type TypesenseSearchClient,
+} from "./search-client.ts";
 
 const documentSchema = v.object({
 	id: v.string(),
@@ -683,4 +689,78 @@ export async function includeAndExclude(): Promise<void> {
 
 	// @ts-expect-error -- not both
 	defineSearch(letters, { ...params, includeFields: ["title"] });
+}
+
+/** Like a helper of an app, which keeps the type of the result of any search. */
+export async function searchOne<const TRequest extends DefinedSearchRequest>(
+	request: TRequest,
+): Promise<ResultOf<TRequest>> {
+	const [result] = await client.multiSearch([request]);
+
+	return result;
+}
+
+export async function genericRequests(): Promise<void> {
+	const result = await searchOne(
+		defineSearch(letters, { q: "*", queryBy: ["title"], facetBy: ["kind"] }),
+	);
+	result.hits[0]!.document.title satisfies string;
+	result.facets.kind[0]!.value satisfies "letter" | "postcard";
+	// @ts-expect-error -- not a facet of the search
+	void result.facets.languages;
+}
+
+export async function allHits(): Promise<void> {
+	const params = { q: "*", queryBy: ["title"] } as const;
+
+	for await (const hit of client
+		.collection(letters)
+		.searchAll({ ...params, highlightFields: ["title"], includeFields: ["title"] })) {
+		hit.document satisfies { id: string; title: string };
+		void hit.highlights.title;
+		// @ts-expect-error -- not included
+		void hit.document.pages;
+	}
+
+	// @ts-expect-error -- requests all pages
+	client.collection(letters).searchAll({ ...params, page: 2 });
+}
+
+export function facetFilters(): void {
+	const facets = {
+		kind: { mode: "or", selected: ["letter"] },
+	} satisfies FacetsOf<(typeof letters)["fields"]>;
+
+	defineSearch(letters, {
+		q: "*",
+		queryBy: ["title"],
+		filterBy: (f) => f.and(f.eq("kind", "letter"), getFacetFilter(letters, facets)),
+	});
+
+	// @ts-expect-error -- not an option of the picklist
+	getFacetFilter(letters, { kind: { mode: "or", selected: ["leter"] } });
+
+	getFacetFilter(collection, {
+		// @ts-expect-error -- not a range of the facet
+		year: { ranges: { old: { lt: 1900 } }, selected: ["new"] },
+	});
+}
+
+/** Documents are validated with the options, but filters accept any string, like of a URL. */
+export async function lenientPicklist(kind: string): Promise<void> {
+	const lenient = defineCollection({
+		name: "letters",
+		documentSchema: v.object({
+			id: v.string(),
+			kind: v.pipe(v.string(), v.picklist(["letter", "postcard"])),
+		}),
+		fields: { kind: { facet: true } },
+	});
+
+	const result = await client.collection(lenient).facetedSearch({
+		q: "*",
+		queryBy: [],
+		facets: { kind: { mode: "or", selected: [kind] } },
+	});
+	result.hits[0]!.document.kind satisfies "letter" | "postcard";
 }

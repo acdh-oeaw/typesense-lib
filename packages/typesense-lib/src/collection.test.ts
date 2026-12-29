@@ -152,6 +152,19 @@ test("sends additional options, which cannot replace those that types depend on"
 	expect(fields).toStrictEqual([{ num_dim: 3, name: "embedding", type: "float[]" }]);
 });
 
+test("indexes a string whose pipe validates the options of a picklist", () => {
+	const { fields } = defineCollection({
+		name: "letters",
+		documentSchema: v.object({
+			id: v.string(),
+			kind: v.pipe(v.string(), v.picklist(["letter", "postcard"])),
+		}),
+		fields: { kind: { facet: true } },
+	});
+
+	expect(fields.kind.type).toBe("string");
+});
+
 describe("unions", () => {
 	test("indexes unions of values of the same type", () => {
 		const { fields } = defineCollection({

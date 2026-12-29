@@ -50,7 +50,7 @@ export class AbortError extends RequestError {
 	}
 }
 
-/** The request did not finish within its `timeout`, including retries. */
+/** The request did not finish within its `timeout`, including retries, or its last attempt within `attemptTimeout`. */
 export class TimeoutError extends RequestError {
 	override readonly name = "TimeoutError";
 

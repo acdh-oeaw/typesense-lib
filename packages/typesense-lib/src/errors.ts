@@ -107,6 +107,51 @@ export function parseResponseWith<T>(request: { method: string; url: URL }, pars
 	}
 }
 
+/** A document in a response that does not match the document schema. */
+export interface InvalidDocument {
+	/** The name or alias that was searched or exported. */
+	collection: string;
+	id: string | undefined;
+	/** Its `issues` tell which fields don't match. */
+	error: ValidationError;
+}
+
+export type OnInvalidDocument = (document: InvalidDocument) => void;
+
+/** Handles the issues of a document that does not match the schema. */
+export type HandleIssues = (
+	document: unknown,
+	issues: [v.BaseIssue<unknown>, ...Array<v.BaseIssue<unknown>>],
+) => void;
+
+/** Reports invalid documents with the error that would be thrown otherwise, or `undefined` without a callback. */
+export function createIssuesHandler(
+	collection: string,
+	request: { method: string; url: URL },
+	onInvalidDocument: OnInvalidDocument | undefined,
+): HandleIssues | undefined {
+	if (onInvalidDocument == null) {
+		return undefined;
+	}
+
+	return (document, issues) => {
+		onInvalidDocument({
+			collection,
+			id: getId(document),
+			error: new ValidationError({ issues, method: request.method, url: request.url.href }),
+		});
+	};
+}
+
+export function getId(document: unknown): string | undefined {
+	return typeof document === "object" &&
+		document != null &&
+		"id" in document &&
+		typeof document.id === "string"
+		? document.id
+		: undefined;
+}
+
 export function isNotFound(error: unknown): boolean {
 	return error instanceof HttpError && error.status === 404;
 }
