@@ -213,6 +213,16 @@ Indexing:
   `(await indexClient.collections.retrieve(letters.name))?.metadata.revision`, which needs the action `collections:get`.
 - For a collection with a fixed name, without an alias, use `collections.create(letters, { ifNotExists: true })`, and
   `collections.reset(letters)` in tests. `collections.delete()` with the name of an alias deletes the collection behind it.
+- To replace only the documents of one source in a collection, use `syncDocuments(pages, documents, { client, filterBy })`,
+  not `import()` and `deleteByFilter()`. All documents must match `filterBy`, and runs with the same filter must not overlap.
+- `import()` without documents returns `{ count: 0 }`, and does not throw like the official client. Check it before deleting
+  others.
+- `import()` stops at the first batch with an invalid document. When updating in place, pass `onInvalidDocument` to leave it
+  out.
+- To delete by many IDs, use `deleteByIds()`, not `deleteByFilter()`, whose filter is sent in the URL. `delete()` returns
+  whether the document existed, and does not throw when it is gone.
+- The index client retries reads, `upsert()`, `import()` with `action: "upsert"`, and deleting documents, but not `import()`
+  with the default action `create`. `retries` and `attemptTimeout` are options of the client.
 - Typesense removes `null` from indexed fields. Results have it again for `v.nullable()`, but not for `v.nullish()`.
 - `indexDocuments()` throws without documents, unless `allowEmpty` is set, and for a collection with the name of the alias.
 - When the document schema changes, index before deploying the app, because searches throw a `ValidationError` for a
@@ -228,7 +238,8 @@ Searching:
 - `f.in()` and similar functions throw for an empty list. Leave out the condition, like `names.length > 0 && f.in(...)`.
 - `f.eq()` matches the whole value, and `f.match()` words in it. Both ignore case. `f.notEq()` also matches documents
   without the field.
-- In filters, values with a backtick throw a `FilterValueError`, so handle it when filtering by user input. Selected facet
+- `createFilter(letters, (f) => ...)` creates a filter outside of a request. Use it with `filterBy: () => filter`.
+- In filters, values with a backtick, and the ID `*`, throw a `FilterValueError`, so handle it when filtering by user input. Selected facet
   values and `getDocument()` don't throw. Never try to escape a backtick with a backslash, which Typesense doesn't support.
 - Limit the number of selected facet values from a URL. When a facet has more values than `maxFacetValues`, each selected
   one outside the most frequent takes another search. `addSelectedValues: false` only returns values that documents have.
@@ -243,8 +254,8 @@ Searching:
   options of the client and of each search.
 - Searches in a browser send a CORS preflight request, which a proxy in front of Typesense must allow.
 - The types of facet values and group keys come from the schema, but only documents are validated.
-- `includeFields` and `excludeFields` only accept top-level fields, and not both. They skip checks of the whole document
-  schema, and throw when it transforms the whole document.
+- `includeFields` and `excludeFields` only accept top-level fields, and not both. They also work for a union of
+  objects. They skip checks of the whole document schema, and throw when it transforms the whole document.
 - `additionalParams` throws for params that the client sets, like `sort_by` together with `sortBy`, and must not change the shape of the response, like
   `group_by`.
 

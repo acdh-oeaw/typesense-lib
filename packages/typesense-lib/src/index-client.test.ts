@@ -4,7 +4,7 @@ import * as v from "valibot";
 
 import { defineCollection } from "./collection.ts";
 import { CollectionNotFoundError, TypesenseConflictError, TypesenseImportError } from "./errors.ts";
-import { ParseError, TimeoutError, ValidationError } from "./request/errors.ts";
+import { HttpError, ParseError, TimeoutError, ValidationError } from "./request/errors.ts";
 import { createFakeFetch, json } from "./fake-fetch.ts";
 import { createTypesenseIndexClient } from "./index-client.ts";
 
@@ -533,5 +533,242 @@ describe("collections.verify", () => {
 			.catch((error: unknown) => error);
 
 		expect(reason).toBeInstanceOf(CollectionNotFoundError);
+	});
+});
+
+describe("retries", () => {
+	const unavailable = () => new Response(null, { status: 503, headers: { "retry-after": "0" } });
+	const document = { id: "1", title: "Vienna" };
+
+	test("repeats reads, and writes with the same result", async () => {
+		const { fetch, calls } = createFakeFetch(
+			[
+				...[json({}), text([success("1")]), json({}), json({ num_deleted: 1 }), json({}), json([])],
+				text([document]),
+			].flatMap((response) => [unavailable(), response]),
+		);
+		const client = createTypesenseIndexClient({ url: "http://typesense", apiKey: "key", fetch });
+		const documents = client.collection(collection);
+
+		await documents.upsert(document);
+		expect(await documents.import([document], { action: "upsert" })).toStrictEqual({ count: 1 });
+		expect(await documents.delete("1")).toBe(true);
+		expect(await documents.deleteByFilter((f) => f.eq("id", "1"))).toBe(1);
+		await client.aliases.upsert("places", "places_1");
+		await client.collections.list();
+		expect(await Array.fromAsync(documents.export())).toStrictEqual([document]);
+		expect(calls).toHaveLength(14);
+	});
+
+	test("sends writes once that would fail or do something else the second time", async () => {
+		const { fetch, calls } = createFakeFetch(Array.from({ length: 6 }, unavailable));
+		const client = createTypesenseIndexClient({ url: "http://typesense", apiKey: "key", fetch });
+		const documents = client.collection(collection);
+
+		await expect(documents.import([document])).rejects.toBeInstanceOf(HttpError);
+		await expect(client.collections.create(collection)).rejects.toBeInstanceOf(HttpError);
+		await expect(client.collections.delete("places")).rejects.toBeInstanceOf(HttpError);
+		expect(calls).toHaveLength(3);
+	});
+
+	test("can be limited, and hanging attempts repeated", async () => {
+		const { fetch, calls } = createFakeFetch([unavailable()]);
+		const client = createTypesenseIndexClient({
+			url: "http://typesense",
+			apiKey: "key",
+			fetch,
+			retries: 0,
+		});
+		await expect(client.collection(collection).upsert(document)).rejects.toBeInstanceOf(HttpError);
+		expect(calls).toHaveLength(1);
+
+		let attempts = 0;
+		const hanging = createTypesenseIndexClient({
+			url: "http://typesense",
+			apiKey: "key",
+			attemptTimeout: 20,
+			retries: 1,
+			fetch: (_input, init) => {
+				attempts++;
+				return attempts > 1
+					? Promise.resolve(json({}))
+					: new Promise((_resolve, reject) => {
+							init!.signal!.addEventListener("abort", () => {
+								reject(init!.signal!.reason as Error);
+							});
+						});
+			},
+		});
+		await hanging.collection(collection).upsert(document);
+		expect(attempts).toBe(2);
+	});
+});
+
+describe("import with `onInvalidDocument`", () => {
+	const documents = [
+		{ id: "1" },
+		{ id: "2", title: "Graz" },
+		{ id: "3" },
+		{ id: "4" },
+		{ id: "5", title: "Linz" },
+	];
+
+	test("leaves out invalid documents, and reports them", async () => {
+		const { fetch, calls } = createFakeFetch([text([success("2")]), text([success("5")])]);
+		const client = createTypesenseIndexClient({ url: "http://typesense", apiKey: "key", fetch });
+		const ids: Array<string | undefined> = [];
+
+		const result = await client
+			.collection(collection)
+			.import(documents as Array<{ id: string; title: string }>, {
+				batchSize: 2,
+				onInvalidDocument: ({ collection: name, id, error }) => {
+					expect(name).toBe("places_1");
+					expect(error).toBeInstanceOf(ValidationError);
+					ids.push(id);
+				},
+			});
+
+		expect(result).toStrictEqual({ count: 2 });
+		expect(ids).toStrictEqual(["1", "3", "4"]);
+		/** None for the second batch, which has no valid documents. */
+		expect(calls.map(({ body }) => body)).toStrictEqual([
+			JSON.stringify(documents[1]),
+			JSON.stringify(documents[4]),
+		]);
+	});
+});
+
+describe("deleting documents by ID", () => {
+	const create = (responses: Array<Response>) => {
+		const { fetch, calls } = createFakeFetch(responses);
+		const client = createTypesenseIndexClient({ url: "http://typesense", apiKey: "key", fetch });
+
+		return { calls, documents: client.collection(collection) };
+	};
+
+	test("returns whether the document existed, but throws for a missing collection", async () => {
+		const { documents } = create([
+			json({ id: "1" }),
+			json({ message: "Could not find a document with id: 1" }, 404),
+			json({ message: "Collection not found" }, 404),
+			json({ message: "Not Found" }, 404),
+		]);
+
+		expect(await documents.delete("1")).toBe(true);
+		expect(await documents.delete("1")).toBe(false);
+		await expect(documents.delete("1")).rejects.toBeInstanceOf(CollectionNotFoundError);
+		await expect(documents.delete("1")).rejects.toBeInstanceOf(HttpError);
+	});
+
+	test("never sends an ID as a relative path, which would be the collection", async () => {
+		const { calls, documents } = create([json({ num_deleted: 0 }), json({ num_deleted: 1 })]);
+
+		expect(await documents.delete("..")).toBe(false);
+		expect(await documents.delete(".")).toBe(true);
+		expect(await documents.delete("")).toBe(false);
+		expect(calls.map(({ url }) => [url.pathname, url.searchParams.get("filter_by")])).toStrictEqual(
+			[
+				["/collections/places_1/documents", "id:=`..`"],
+				["/collections/places_1/documents", "id:=`.`"],
+			],
+		);
+	});
+
+	test("deletes many IDs in requests with short URLs", async () => {
+		const ids = Array.from(
+			{ length: 2000 },
+			(_, index) => `https://example.com/ü/${String(index)}`,
+		);
+		const { calls, documents } = create(
+			Array.from({ length: 100 }, () => json({ num_deleted: 1 })),
+		);
+
+		expect(await documents.deleteByIds([...ids, ...ids])).toBe(calls.length);
+		expect(calls.length).toBeGreaterThan(1);
+		expect(Math.max(...calls.map(({ url }) => url.href.length))).toBeLessThan(4200);
+		expect(
+			calls.flatMap(({ url }) =>
+				Array.from(url.searchParams.get("filter_by")!.matchAll(/`([^`]+)`/g), ([, id]) => id),
+			),
+		).toStrictEqual(ids);
+	});
+
+	test("deletes IDs on their own that a filter would match with others", async () => {
+		const notFound = json({ message: "Could not find a document with id: *" }, 404);
+		const { calls, documents } = create([json({ num_deleted: 1 }), notFound, json({}), json({})]);
+
+		expect(await documents.deleteByIds(["*", "a", " a", "a`b", ""])).toBe(3);
+		expect(calls.map(({ url }) => url.pathname + url.search)).toStrictEqual([
+			"/collections/places_1/documents?filter_by=id%3A%3D%5B%60a%60%5D",
+			"/collections/places_1/documents/*",
+			"/collections/places_1/documents/%20a",
+			"/collections/places_1/documents/a%60b",
+		]);
+	});
+
+	test("sends nothing without IDs", async () => {
+		const { calls, documents } = create([]);
+
+		expect(await documents.deleteByIds([])).toBe(0);
+		expect(calls).toHaveLength(0);
+	});
+});
+
+describe("including fields of a union", () => {
+	const service = v.object({ id: v.string(), type: v.literal("service"), label: v.string() });
+	const publication = v.object({
+		id: v.string(),
+		type: v.literal("publication"),
+		label: v.string(),
+		year: v.number(),
+	});
+	const stored = [
+		{ id: "1", label: "A" },
+		{ id: "2", label: "B", year: 1900 },
+	];
+	const exportWith = async (
+		documentSchema: v.GenericSchema<{ id: string; label: string }>,
+		documents: Array<unknown>,
+		includeFields: Array<"id" | "label">,
+	) => {
+		const resources = defineCollection({
+			name: "resources",
+			documentSchema,
+			fields: { label: {} },
+		});
+		const { fetch } = createFakeFetch([text(documents)]);
+		const client = createTypesenseIndexClient({ url: "http://typesense", apiKey: "key", fetch });
+
+		return Array.fromAsync(client.collection(resources).export({ includeFields }));
+	};
+
+	test("works for variants and unions, also with checks and nested ones", async () => {
+		const checked = v.pipe(
+			publication,
+			v.check(({ year }) => year > 0),
+		);
+
+		for (const schema of [
+			v.variant("type", [service, publication]),
+			v.union([service, checked]),
+			v.variant("type", [service, v.variant("type", [publication])]),
+		]) {
+			expect(await exportWith(schema, [{ id: "1" }, { id: "2" }], ["id"])).toStrictEqual([
+				{ id: "1" },
+				{ id: "2" },
+			] as Array<never>);
+			/** Also a field that only one of the objects has, which the types don't accept. */
+			expect(await exportWith(schema, stored, ["label", "year" as "label"])).toHaveLength(2);
+		}
+	});
+
+	test("keeps the fields that only some objects of a variant have, without its discriminator", async () => {
+		expect(
+			await exportWith(v.variant("type", [service, publication]), stored, [
+				"label",
+				"year" as "label",
+			]),
+		).toStrictEqual(stored);
 	});
 });

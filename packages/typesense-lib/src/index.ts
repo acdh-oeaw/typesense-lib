@@ -59,6 +59,7 @@ export {
 } from "./facets.ts";
 export {
 	type Condition,
+	createFilter,
 	type Filter,
 	type FilterBuilder,
 	FilterValueError,
@@ -75,6 +76,7 @@ export {
 	type ExportOptions,
 	type FieldDifference,
 	type ImportOptions,
+	type IndexClientOptions,
 	type TypesenseIndexClient,
 } from "./index-client.ts";
 export { indexDocuments, type IndexDocumentsOptions } from "./index-documents.ts";
@@ -115,3 +117,8 @@ export {
 	type TypesenseSearchClient,
 	type UnionSearchResult,
 } from "./search-client.ts";
+export {
+	syncDocuments,
+	type SyncDocumentsOptions,
+	type SyncDocumentsResult,
+} from "./sync-documents.ts";

@@ -1,6 +1,6 @@
 import * as v from "valibot";
 
-import { ValidationError } from "./request/errors.ts";
+import { getBodyMessage, HttpError, ValidationError } from "./request/errors.ts";
 import { requestLines } from "./request/lines.ts";
 import { request } from "./request/request.ts";
 import {
@@ -18,6 +18,7 @@ import {
 import {
 	createIssuesHandler,
 	getId,
+	type HandleIssues,
 	ignoreCollectionNotFound,
 	type ImportFailure,
 	isNotFound,
@@ -27,7 +28,13 @@ import {
 	TypesenseConflictError,
 	TypesenseImportError,
 } from "./errors.ts";
-import { buildFilter, type Condition, type FilterBuilder } from "./filter.ts";
+import {
+	buildFilter,
+	type Condition,
+	type Filter,
+	type FilterBuilder,
+	getFilterBuilder,
+} from "./filter.ts";
 import { type ClientOptions, createEndpoint, createHeaders, segment } from "./http.ts";
 
 export interface CollectionInfo {
@@ -62,13 +69,35 @@ export interface CreateCollectionOptions extends CollectionNameOptions {
 	ifNotExists?: boolean | undefined;
 }
 
+/** Options of the client for requests that can be repeated. */
+export interface IndexClientOptions extends ClientOptions {
+	/**
+	 * Retries after network errors, an `attemptTimeout`, and HTTP 408, 429 and 5xx, within the timeout of the request. The
+	 * default is 2, and 0 turns them off. For requests that read, and for writes with the same result when they are sent
+	 * twice: `upsert()`, `import()` with the action `upsert`, `delete()`, `deleteByIds()`, `deleteByFilter()`, and
+	 * `aliases.upsert()`. Others, like `import()` with the action `create`, are sent once.
+	 */
+	retries?: number | undefined;
+	/**
+	 * Milliseconds for each attempt of a request that is retried, but not of `import()` and `export()`, which take longer.
+	 * There is none by default, so that a request that hangs uses up its timeout, and is not retried.
+	 */
+	attemptTimeout?: number | undefined;
+}
+
 export interface ImportOptions {
 	/** `create` fails for documents with an existing ID, `upsert` replaces them. The default is `create`. */
 	action?: "create" | "upsert" | undefined;
 	/** Documents for each request. The default is 1000. */
 	batchSize?: number | undefined;
-	/** Milliseconds for each batch, or `false` for no limit. The default is 60 seconds. */
+	/** Milliseconds for each batch, including retries, or `false` for no limit. The default is 60 seconds. */
 	timeout?: number | false | undefined;
+	/**
+	 * Leaves out documents that don't match the document schema, and calls this function for each, rather than throwing a
+	 * `TypesenseImportError` for their batch, like when updating a collection in place. Not for documents that Typesense
+	 * rejects, which still throw.
+	 */
+	onInvalidDocument?: OnInvalidDocument | undefined;
 }
 
 export interface ExportOptions<TInclude, TFields extends Fields = Fields> {
@@ -87,13 +116,21 @@ export interface ExportOptions<TInclude, TFields extends Fields = Fields> {
 
 const defaultBulkTimeout = 60_000;
 
+const defaultRetries = 2;
+
+/** Of the filter in the URL, which proxies often limit to 8 kB. */
+const maxFilterLength = 4000;
+
 /** The documents of a collection. */
 export interface CollectionDocuments<TCollection extends Collection> {
 	/**
 	 * Imports the documents in batches, so that large datasets don't need to fit into memory, like from an async
 	 * generator that reads a database. Throws a `TypesenseImportError` after the first batch with failures. Validates the
 	 * documents of a batch with the document schema before sending any of them, because searches would throw for a
-	 * document that doesn't match it.
+	 * document that doesn't match it, unless `onInvalidDocument` leaves them out.
+	 *
+	 * Returns how many documents were imported. Unlike the official client, it does not throw without documents, so check
+	 * the `count` before deleting others, or use `syncDocuments()`.
 	 */
 	import: (
 		documents: Iterable<DocumentInputOf<TCollection>> | AsyncIterable<DocumentInputOf<TCollection>>,
@@ -101,8 +138,17 @@ export interface CollectionDocuments<TCollection extends Collection> {
 	) => Promise<{ count: number }>;
 	/** Throws a `TypesenseImportError` when the document doesn't match the document schema. */
 	upsert: (document: DocumentInputOf<TCollection>) => Promise<void>;
-	delete: (id: string) => Promise<void>;
-	/** Deletes the documents that match the filter, and returns how many. */
+	/** Returns whether the document existed, which can be `false` after a retry of a request that did delete it. */
+	delete: (id: string) => Promise<boolean>;
+	/**
+	 * Deletes the documents with the IDs, and returns how many existed, or fewer after a retry. Sends as many requests as
+	 * the length of a URL needs. Without IDs, it deletes nothing.
+	 */
+	deleteByIds: (ids: Iterable<string>) => Promise<number>;
+	/**
+	 * Deletes the documents that match the filter, and returns how many, or fewer after a retry. Sent in the URL, whose
+	 * length servers and proxies limit, so not for filters by many values. For many IDs, use `deleteByIds()`.
+	 */
 	deleteByFilter: (
 		filterBy: (f: FilterBuilder<TCollection["fields"]>) => Condition,
 	) => Promise<number>;
@@ -259,6 +305,43 @@ async function* batch<T>(
 	}
 }
 
+/** Typesense trims IDs in filters, "*" matches all documents, and backticks and backslashes cannot be escaped. */
+function isFilterableId(id: string): boolean {
+	return id !== "" && id === id.trim() && !/[`*\\]/.test(id);
+}
+
+/** IDs whose filter fits into a URL. An ID that is longer has its own batch. */
+function* batchIds(ids: Iterable<string>): Generator<Array<string>> {
+	let current: Array<string> = [];
+	let length = 0;
+
+	for (const id of ids) {
+		/** With the encoded backticks, comma and space around it. */
+		const idLength = encodeURIComponent(id).length + 10;
+
+		if (current.length > 0 && length + idLength > maxFilterLength) {
+			yield current;
+			current = [];
+			length = 0;
+		}
+
+		current.push(id);
+		length += idLength;
+	}
+
+	if (current.length > 0) {
+		yield current;
+	}
+}
+
+function isDocumentNotFound(error: unknown): boolean {
+	return (
+		error instanceof HttpError &&
+		error.status === 404 &&
+		getBodyMessage(error.body)?.startsWith("Could not find a document") === true
+	);
+}
+
 function parseLines(text: string): Array<unknown> {
 	return text
 		.split("\n")
@@ -268,20 +351,27 @@ function parseLines(text: string): Array<unknown> {
 
 /**
  * Serializes documents, and validates what searches will read, which is the JSON, without `undefined` and with `null` for
- * `NaN`. Sends the input of the schema, not its output, which searches transform.
+ * `NaN`. Sends the input of the schema, not its output, which searches transform. Leaves out invalid documents when
+ * there is a handler for them.
  */
 function serializeDocuments(
 	collection: Collection,
 	name: string,
 	documents: ReadonlyArray<unknown>,
+	handleIssues?: HandleIssues,
 ): Array<string> {
 	const failures: Array<ImportFailure> = [];
 
-	const lines = documents.map((document) => {
+	const lines = documents.flatMap((document) => {
 		const line = JSON.stringify(document);
 		const result = v.safeParse(collection.documentSchema, JSON.parse(line));
 
 		if (!result.success) {
+			if (handleIssues != null) {
+				handleIssues(document, result.issues);
+				return [];
+			}
+
 			const error = result.issues
 				.map((issue) => {
 					const path = v.getDotPath(issue);
@@ -292,7 +382,7 @@ function serializeDocuments(
 			failures.push({ id: getId(document), error });
 		}
 
-		return line;
+		return [line];
 	});
 
 	if (failures.length > 0) {
@@ -303,23 +393,41 @@ function serializeDocuments(
 }
 
 /** @see {@link https://typesense.org/docs/latest/api/} */
-export function createTypesenseIndexClient(options: ClientOptions): TypesenseIndexClient {
-	const { apiKey, fetch } = options;
+export function createTypesenseIndexClient(options: IndexClientOptions): TypesenseIndexClient {
+	const { apiKey, attemptTimeout, fetch, retries = defaultRetries } = options;
 
 	const endpoint = createEndpoint(options.url);
 	const headers = createHeaders(apiKey);
 
+	/** For requests that read, and for writes with the same result when they are sent twice. */
+	const repeatable = { attemptTimeout, isRepeatable: true, retries };
+
+	/** Returns how many documents were imported, without those that `onInvalidDocument` handles. */
 	async function importBatch(
 		collection: Collection,
 		name: string,
 		documents: ReadonlyArray<unknown>,
-		{ action, timeout }: { action: string; timeout: number | false },
-	): Promise<void> {
-		const lines = serializeDocuments(collection, name, documents);
+		{
+			action,
+			onInvalidDocument,
+			timeout,
+		}: Required<Pick<ImportOptions, "action" | "timeout">> &
+			Pick<ImportOptions, "onInvalidDocument">,
+	): Promise<number> {
 		const url = endpoint(`/collections/${segment(name)}/documents/import`, {
 			action,
 			return_id: true,
 		});
+		const lines = serializeDocuments(
+			collection,
+			name,
+			documents,
+			createIssuesHandler(name, { method: "POST", url }, onInvalidDocument),
+		);
+
+		if (lines.length === 0) {
+			return 0;
+		}
 
 		const { data } = await mapErrors(
 			request(url, {
@@ -329,6 +437,9 @@ export function createTypesenseIndexClient(options: ClientOptions): TypesenseInd
 				body: lines.join("\n"),
 				responseType: "text",
 				timeout,
+				/** Creating documents again would fail for those that the first attempt did create. */
+				isRepeatable: action === "upsert",
+				retries,
 			}),
 			name,
 		);
@@ -346,6 +457,57 @@ export function createTypesenseIndexClient(options: ClientOptions): TypesenseInd
 		if (failures.length > 0) {
 			throw new TypesenseImportError(name, failures);
 		}
+
+		return lines.length;
+	}
+
+	/** Deletes the documents of a filter that is not empty. */
+	async function deleteByFilter(name: string, filter: Filter): Promise<number> {
+		const { data } = await mapErrors(
+			request(endpoint(`/collections/${segment(name)}/documents`, { filter_by: filter }), {
+				...repeatable,
+				method: "delete",
+				fetch,
+				headers,
+				responseType: "json",
+				schema: v.object({ num_deleted: v.number() }),
+			}),
+			name,
+		);
+
+		return data.num_deleted;
+	}
+
+	async function deleteDocument(name: string, id: string): Promise<boolean> {
+		/** URLs resolve these as path segments, so the request would delete something else, like the collection. */
+		if (id === "." || id === "..") {
+			return (await deleteByFilter(name, getFilterBuilder<Fields>().eq("id", id))) > 0;
+		}
+
+		if (id === "") {
+			return false;
+		}
+
+		try {
+			await mapErrors(
+				request(endpoint(`/collections/${segment(name)}/documents/${segment(id)}`), {
+					...repeatable,
+					method: "delete",
+					fetch,
+					headers,
+					responseType: "void",
+				}),
+				name,
+			);
+
+			return true;
+		} catch (error) {
+			if (isDocumentNotFound(error)) {
+				return false;
+			}
+
+			throw error;
+		}
 	}
 
 	function getDocuments<TCollection extends Collection>(
@@ -354,13 +516,21 @@ export function createTypesenseIndexClient(options: ClientOptions): TypesenseInd
 	): CollectionDocuments<TCollection> {
 		return {
 			async import(documents, importOptions = {}) {
-				const { action = "create", batchSize = 1000, timeout = defaultBulkTimeout } = importOptions;
+				const {
+					action = "create",
+					batchSize = 1000,
+					onInvalidDocument,
+					timeout = defaultBulkTimeout,
+				} = importOptions;
 
 				let count = 0;
 
 				for await (const documentsBatch of batch(documents, batchSize)) {
-					await importBatch(collection, name, documentsBatch, { action, timeout });
-					count += documentsBatch.length;
+					count += await importBatch(collection, name, documentsBatch, {
+						action,
+						onInvalidDocument,
+						timeout,
+					});
 				}
 
 				return { count };
@@ -371,6 +541,7 @@ export function createTypesenseIndexClient(options: ClientOptions): TypesenseInd
 
 				await mapErrors(
 					request(endpoint(`/collections/${segment(name)}/documents`, { action: "upsert" }), {
+						...repeatable,
 						method: "post",
 						fetch,
 						headers: { ...headers, "content-type": "application/json" },
@@ -381,16 +552,22 @@ export function createTypesenseIndexClient(options: ClientOptions): TypesenseInd
 				);
 			},
 
-			async delete(id) {
-				await mapErrors(
-					request(endpoint(`/collections/${segment(name)}/documents/${segment(id)}`), {
-						method: "delete",
-						fetch,
-						headers,
-						responseType: "void",
-					}),
-					name,
-				);
+			delete: (id) => deleteDocument(name, id),
+
+			async deleteByIds(ids) {
+				const uniqueIds = [...new Set(ids)];
+				let count = 0;
+
+				for (const idsBatch of batchIds(uniqueIds.filter((id) => isFilterableId(id)))) {
+					count += await deleteByFilter(name, getFilterBuilder<Fields>().in("id", idsBatch));
+				}
+
+				/** Not blank ones, which no document has. */
+				for (const id of uniqueIds.filter((id) => id !== "" && !isFilterableId(id))) {
+					count += (await deleteDocument(name, id)) ? 1 : 0;
+				}
+
+				return count;
 			},
 
 			async deleteByFilter(filterBy) {
@@ -401,18 +578,7 @@ export function createTypesenseIndexClient(options: ClientOptions): TypesenseInd
 					throw new Error("Cannot delete documents without a filter.");
 				}
 
-				const { data } = await mapErrors(
-					request(endpoint(`/collections/${segment(name)}/documents`, { filter_by: filter }), {
-						method: "delete",
-						fetch,
-						headers,
-						responseType: "json",
-						schema: v.object({ num_deleted: v.number() }),
-					}),
-					name,
-				);
-
-				return data.num_deleted;
+				return deleteByFilter(name, filter);
 			},
 
 			async *export<const TInclude extends IncludeField<TCollection> = never>(
@@ -431,7 +597,10 @@ export function createTypesenseIndexClient(options: ClientOptions): TypesenseInd
 						includeFields.length > 0 ? [...new Set(["id", ...includeFields])].join(",") : undefined,
 				};
 				const url = endpoint(`/collections/${segment(name)}/documents/export`, parameters);
-				const lines = await mapErrors(requestLines(url, { fetch, headers, timeout }), name);
+				const lines = await mapErrors(
+					requestLines(url, { fetch, headers, retries, timeout }),
+					name,
+				);
 
 				const handleIssues = createIssuesHandler(name, { method: "GET", url }, onInvalidDocument);
 
@@ -472,6 +641,7 @@ export function createTypesenseIndexClient(options: ClientOptions): TypesenseInd
 			const { data } = await request(
 				endpoint(`/collections/${segment(name)}`, { exclude_fields: "fields" }),
 				{
+					...repeatable,
 					fetch,
 					headers,
 					responseType: "json",
@@ -547,6 +717,7 @@ export function createTypesenseIndexClient(options: ClientOptions): TypesenseInd
 			async verify(collection, { name = collection.name } = {}) {
 				const { data } = await mapErrors(
 					request(endpoint(`/collections/${segment(name)}`), {
+						...repeatable,
 						fetch,
 						headers,
 						responseType: "json",
@@ -560,6 +731,7 @@ export function createTypesenseIndexClient(options: ClientOptions): TypesenseInd
 
 			async list() {
 				const { data } = await request(endpoint("/collections", { exclude_fields: "fields" }), {
+					...repeatable,
 					fetch,
 					headers,
 					responseType: "json",
@@ -576,6 +748,7 @@ export function createTypesenseIndexClient(options: ClientOptions): TypesenseInd
 			async retrieve(name) {
 				try {
 					const { data } = await request(endpoint(`/aliases/${segment(name)}`), {
+						...repeatable,
 						fetch,
 						headers,
 						responseType: "json",
@@ -594,6 +767,7 @@ export function createTypesenseIndexClient(options: ClientOptions): TypesenseInd
 
 			async list() {
 				const { data } = await request(endpoint("/aliases"), {
+					...repeatable,
 					fetch,
 					headers,
 					responseType: "json",
@@ -605,6 +779,7 @@ export function createTypesenseIndexClient(options: ClientOptions): TypesenseInd
 
 			async upsert(name, collectionName) {
 				await request(endpoint(`/aliases/${segment(name)}`), {
+					...repeatable,
 					method: "put",
 					fetch,
 					headers,

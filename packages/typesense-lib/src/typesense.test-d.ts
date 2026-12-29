@@ -3,6 +3,7 @@
 import * as v from "valibot";
 
 import { defineCollection, type DocumentInputOf, type DocumentOf } from "./collection.ts";
+import { createFilter, type Filter } from "./filter.ts";
 import type { HighlightSegment } from "./highlight.ts";
 import { type FacetsOf, getFacetFilter } from "./facets.ts";
 import {
@@ -770,4 +771,21 @@ export async function lenientPicklist(kind: string): Promise<void> {
 		facets: { kind: { mode: "or", selected: [kind] } },
 	});
 	result.hits[0]!.document.kind satisfies "letter" | "postcard";
+}
+
+export async function filterOutsideOfRequest(): Promise<void> {
+	const filter: Filter = createFilter(collection, (f) => f.eq("year", 1900));
+	const optional: Filter | null = createFilter(collection, (f) => f.and());
+	const tags: Array<string> = [];
+	createFilter(collection, (f) => tags.length > 0 && f.in("tags", tags)) satisfies Filter | null;
+	// @ts-expect-error -- `null` without conditions
+	const required: Filter = createFilter(collection, (f) => f.and());
+	// @ts-expect-error -- not a field of the collection
+	createFilter(collection, (f) => f.eq("unknown", 1900));
+
+	await client.collection(collection).search({
+		q: "*",
+		queryBy: ["title"],
+		filterBy: (f) => f.and(filter, optional, required),
+	});
 }
