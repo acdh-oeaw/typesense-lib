@@ -42,7 +42,7 @@ interface BaseRequestOptions extends Omit<RequestInit, "body" | "method" | "sign
 	/** @default "get" */
 	method?: HttpMethod | undefined;
 	/**
-	 * Retries after network errors, an `attemptTimeout`, and HTTP 408, 429 and 5xx, for safe requests only. Waits with
+	 * Retries after network errors, an `attemptTimeout`, and HTTP 408, 429 and 5xx, for requests that can be repeated only. Waits with
 	 * exponential backoff, or as long as a `retry-after` header asks, if that fits within the `timeout` and is at most a
 	 * minute.
 	 *
@@ -50,11 +50,12 @@ interface BaseRequestOptions extends Omit<RequestInit, "body" | "method" | "sign
 	 */
 	retries?: number | undefined;
 	/**
-	 * Whether the request only reads, so that it can be retried, like a search that is sent with "post".
+	 * Whether the request can be repeated, so that it can be retried, like a search that is sent with "post", or a write
+	 * with the same result when it is sent twice.
 	 *
 	 * @default true for the methods "get", "head" and "options"
 	 */
-	isSafe?: boolean | undefined;
+	isRepeatable?: boolean | undefined;
 	signal?: AbortSignal | undefined;
 	/**
 	 * Milliseconds for the whole request, including retries and reading the body.
@@ -114,7 +115,7 @@ export async function request<
 		body: _body,
 		fetch = globalThis.fetch,
 		headers: _headers,
-		isSafe,
+		isRepeatable,
 		json,
 		method: _method = "get",
 		responseType,
@@ -150,7 +151,7 @@ export async function request<
 	);
 
 	/** A stream can only be sent once. */
-	const canRetry = (isSafe ?? safeMethods.has(method)) && !(body instanceof ReadableStream);
+	const canRetry = (isRepeatable ?? safeMethods.has(method)) && !(body instanceof ReadableStream);
 
 	function toRequestError(error: unknown, attemptSignal = signal) {
 		const options = { cause: error, method, url: href };

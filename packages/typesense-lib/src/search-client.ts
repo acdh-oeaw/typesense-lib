@@ -59,6 +59,7 @@ import {
 	type Filter,
 	type FilterBuilder,
 	getFilterBuilder,
+	isWildcardId,
 	matchNothing,
 } from "./filter.ts";
 import {
@@ -1324,7 +1325,7 @@ export function createTypesenseSearchClient(options: SearchClientOptions): Types
 			json: { searches: [{ collection: name, ...parameters }] },
 			responseType: "json",
 			schema: multiSearchResponseSchema,
-			isSafe: true,
+			isRepeatable: true,
 		});
 		const [result] = data.results;
 
@@ -1394,7 +1395,7 @@ export function createTypesenseSearchClient(options: SearchClientOptions): Types
 		searchOptions: SearchOptions = {},
 	): Promise<DocumentOf<Collection> | null> {
 		/** Typesense cannot filter by these, and IDs often come from a URL. */
-		if (id.includes("`") || id.trim() === "") {
+		if (id.includes("`") || id.trim() === "" || isWildcardId(id)) {
 			return null;
 		}
 
@@ -1456,7 +1457,7 @@ export function createTypesenseSearchClient(options: SearchClientOptions): Types
 			},
 			responseType: "json",
 			schema: multiSearchResponseSchema,
-			isSafe: true,
+			isRepeatable: true,
 		});
 
 		/** Responds with 200, and an error for each search that failed. */
@@ -1507,7 +1508,7 @@ export function createTypesenseSearchClient(options: SearchClientOptions): Types
 			},
 			responseType: "json",
 			schema: unionSearchResponseSchema,
-			isSafe: true,
+			isRepeatable: true,
 		});
 
 		/** Responds with 200, and an error for the union. */

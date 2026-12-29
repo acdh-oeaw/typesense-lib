@@ -136,6 +136,36 @@ collections, so an index key can switch any alias on the server. Keep it as safe
 An app and its collection usually change at different times, so add fields and index before deploying code that uses them,
 and remove fields after deploying code that no longer does.
 
+### Updating a part of a collection
+
+`indexDocuments()` replaces all documents. When several sources write to one collection, `syncDocuments()` replaces only
+those of one source, in place:
+
+```ts
+const { importedCount, deletedCount } = await syncDocuments(pagesCollection, pages, {
+	client: indexClient,
+	filterBy: (f) => f.eq("source", "website"),
+});
+```
+
+It imports the documents, and then deletes the others that match the filter, so all documents of the run must match it
+too. It fails without documents, unless `allowEmpty` is set, and deletes nothing when the import fails. Runs with the same
+filter must not overlap. The API key needs the actions `documents:import`, `documents:export` and `documents:delete`.
+
+One document that doesn't match the schema keeps its batch, and all later ones, from being imported. With
+`onInvalidDocument`, an option of `import()`, and of `syncDocuments()` in `importOptions`, it is left out and reported
+instead, and `syncDocuments()` keeps its previous version.
+
+For single documents, `client.collection(pagesCollection)` has `upsert()`, `delete()`, which returns whether the document
+existed, `deleteByIds()` for any number of IDs, and `deleteByFilter()`, whose filter should be short, because it is sent
+in the URL. Unlike in the official client, `import()` without documents does not throw, but returns a `count` of 0, so
+check it before deleting others.
+
+The index client retries requests that can be repeated twice, after network errors and statuses like 503: those that
+read, `upsert()`, `import()` with `action: "upsert"`, deleting documents, and switching an alias. `retries` and
+`attemptTimeout` are options of the client. Others, like `import()` with the default action `create`, which
+`indexDocuments()` uses, are sent once.
+
 ### Collections without an alias
 
 For a collection with a fixed name, like one that another application writes to, and an app only creates for development
@@ -192,6 +222,9 @@ Results have `found`, `page`, `perPage` and `totalPages` for a pagination.
 
 Documents without a value for a field of `sortBy` are sorted last, except for a string in `desc` order, where they are
 first. `{ field: "year", order: "desc", missingValues: "first" }` changes that.
+
+`createFilter(lettersCollection, (f) => f.eq("kind", "letter"))` creates a filter outside of a request, like to store it
+with the results. Pass it to a request with `filterBy: () => filter`.
 
 `additionalParams` sends params that the client does not support yet. It throws for one that the client sets itself, like
 `sort_by` together with `sortBy`.
@@ -343,7 +376,7 @@ server, with `additionalParams: { use_cache: true }`.
 
 Clients throw a `CollectionNotFoundError`, like before the first indexing, a `TypesenseConflictError` when creating
 something that exists, or a `TypesenseImportError` with the documents that failed. A `FilterValueError`
-is for a value that Typesense cannot filter by, like one with a backtick, so handle it when filtering by user input.
+is for a value that Typesense cannot filter by, like one with a backtick, or the ID `*`, which would match all documents, so handle it when filtering by user input.
 Selected facet values don't throw: they match without the backtick, which Typesense ignores in strings, and blank ones match
 nothing. `getDocument()` returns `null` for such an ID. A
 `FieldSchemaError` is a bug in the definition of a collection. Other failed requests throw a subclass of `RequestError`, like `HttpError`, whose message includes that of Typesense,

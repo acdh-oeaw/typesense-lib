@@ -652,12 +652,14 @@ export function defineCollection<
 	} as unknown as CollectionOf<TSchema, FieldsOf<TSchema, TOptions>>;
 }
 
+type AnyObjectSchema = v.ObjectSchema<v.ObjectEntries, undefined>;
+
 /**
- * The object schema of the documents, without checks in a pipe, which may need the fields that are left out. A pipe that
- * transforms the documents has no output for some of their fields.
+ * The object schemas of the documents, which are several for a union, without checks in a pipe, which may need the fields
+ * that are left out. A pipe that transforms the documents has no output for some of their fields.
  */
-function getObjectSchema(schema: DocumentSchema): v.ObjectSchema<v.ObjectEntries, undefined> {
-	let current = schema as unknown as SchemaNode;
+function getObjectSchemas(schema: SchemaNode): Array<AnyObjectSchema> {
+	let current = schema;
 
 	while (current.pipe != null) {
 		const [inner, ...items] = current.pipe;
@@ -676,16 +678,32 @@ function getObjectSchema(schema: DocumentSchema): v.ObjectSchema<v.ObjectEntries
 		current = inner as unknown as SchemaNode;
 	}
 
-	if (!objectTypes.has(current.type)) {
-		throw new TypeError("Including or excluding fields needs an object schema of the documents.");
+	if (unionTypes.has(current.type)) {
+		const schemas = (Object.values(current.options ?? {}) as Array<SchemaNode>).flatMap((option) =>
+			getObjectSchemas(option),
+		);
+
+		/**
+		 * Without the discriminator of a variant, a document can match several objects, and the first one removes fields that
+		 * only others have, so those with more fields come first.
+		 */
+		return current.type === "variant"
+			? schemas.toSorted((a, b) => Object.keys(b.entries).length - Object.keys(a.entries).length)
+			: schemas;
 	}
 
-	return current as unknown as v.ObjectSchema<v.ObjectEntries, undefined>;
+	if (!objectTypes.has(current.type)) {
+		throw new TypeError(
+			"Including or excluding fields needs an object schema of the documents, or a union of them.",
+		);
+	}
+
+	return [current as unknown as AnyObjectSchema];
 }
 
 /**
  * The schema of documents with only the included fields and `id`, or without the excluded ones, like Typesense returns
- * them. Needs an object schema of the documents.
+ * them. Needs an object schema of the documents, or a union of them.
  */
 function selectDocumentSchema(
 	collection: Collection,
@@ -696,17 +714,27 @@ function selectDocumentSchema(
 ): v.GenericSchema {
 	const schema = collection.documentSchema;
 	const includeFields = selection.includeFields ?? [];
-	const [firstExcluded, ...excludeFields] = selection.excludeFields ?? [];
+	const excludeFields = selection.excludeFields ?? [];
 
-	if (firstExcluded == null && includeFields.length === 0) {
+	if (excludeFields.length === 0 && includeFields.length === 0) {
 		return schema;
 	}
 
-	const objectSchema = getObjectSchema(schema);
+	const included = new Set(["id", ...includeFields]);
+	const excluded = new Set(excludeFields);
 
-	return firstExcluded == null
-		? v.pick(objectSchema, ["id", ...includeFields.filter((field) => field !== "id")])
-		: v.omit(objectSchema, [firstExcluded, ...excludeFields]);
+	const [first, ...others] = getObjectSchemas(schema as unknown as SchemaNode).map(
+		(objectSchema): v.GenericSchema => {
+			/** Only its own fields, because an object of a union may not have all of them. */
+			const keys = Object.keys(objectSchema.entries).filter((key) =>
+				excluded.size > 0 ? !excluded.has(key) : included.has(key),
+			);
+
+			return v.pick(objectSchema, keys as [string, ...Array<string>]);
+		},
+	);
+
+	return others.length > 0 ? v.union([first!, ...others]) : first!;
 }
 
 /** Entries whose key a document can leave out. */

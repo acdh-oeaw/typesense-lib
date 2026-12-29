@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import * as v from "valibot";
 
 import { defineCollection } from "./collection.ts";
-import { FilterValueError, getFilterBuilder } from "./filter.ts";
+import { createFilter, FilterValueError, getFilterBuilder } from "./filter.ts";
 
 const collection = defineCollection({
 	name: "documents",
@@ -118,4 +118,29 @@ describe("filter builder", () => {
 			"((year:>1900 || year:<1800) && isPublished:=true)",
 		);
 	});
+});
+
+test("throws for the ID that Typesense matches all documents by", () => {
+	const f = getFilterBuilder<Record<never, never>>();
+
+	for (const id of ["*", " * "]) {
+		expect(() => f.eq("id", id)).toThrow(FilterValueError);
+		expect(() => f.notEq("id", id)).toThrow(FilterValueError);
+		expect(() => f.in("id", ["1", id])).toThrow(FilterValueError);
+		expect(() => f.notIn("id", [id])).toThrow(FilterValueError);
+	}
+	expect(f.eq("id", "a*") as string).toBe("id:=`a*`");
+});
+
+test("creates a filter outside of a request", () => {
+	const collection = defineCollection({
+		name: "pages",
+		documentSchema: v.object({ id: v.string(), source: v.string() }),
+		fields: { source: {} },
+	});
+
+	expect(createFilter(collection, (f) => f.eq("source", "website")) as string).toBe(
+		"source:=`website`",
+	);
+	expect(createFilter(collection, () => false)).toBeNull();
 });

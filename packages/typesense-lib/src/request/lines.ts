@@ -6,6 +6,8 @@ interface RequestLinesOptions {
 	headers: Record<string, string>;
 	/** Milliseconds to wait for the response, and then for each part of it, or `false` for no limit. */
 	timeout: number | false;
+	/** Only until the response starts, because the lines that were already read cannot be read again. */
+	retries?: number | undefined;
 }
 
 /**
@@ -15,7 +17,7 @@ interface RequestLinesOptions {
  */
 export async function requestLines(
 	url: URL,
-	{ fetch, headers, timeout }: RequestLinesOptions,
+	{ fetch, headers, retries, timeout }: RequestLinesOptions,
 ): Promise<AsyncGenerator<string, void, undefined>> {
 	const controller = new AbortController();
 	const errorOptions = { method: "GET", url: url.href };
@@ -50,6 +52,7 @@ export async function requestLines(
 			fetch,
 			headers,
 			responseType: "stream",
+			retries,
 			signal: controller.signal,
 			timeout: false,
 		}),

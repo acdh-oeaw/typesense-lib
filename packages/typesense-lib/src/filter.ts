@@ -1,5 +1,6 @@
 import type {
 	BoolField,
+	Collection,
 	Fields,
 	Geopoint,
 	GeopointField,
@@ -130,6 +131,17 @@ function formatValue(value: string | number | boolean): string {
 	return `\`${value}\``;
 }
 
+/** Typesense matches all documents by the ID "*", also in backticks, so deleting by it would delete all of them. */
+export function isWildcardId(id: unknown): boolean {
+	return typeof id === "string" && id.trim() === "*";
+}
+
+function assertNoWildcardId(field: string, values: ReadonlyArray<unknown>): void {
+	if (field === "id" && values.some(isWildcardId)) {
+		throw new FilterValueError('Cannot filter by the ID "*", which matches all documents.');
+	}
+}
+
 function formatValues(values: ReadonlyArray<string | number | boolean>): string {
 	if (values.length === 0) {
 		throw new FilterValueError("Cannot filter by an empty list of values.");
@@ -173,15 +185,23 @@ function combine(operator: "&&" | "||", conditions: ReadonlyArray<Condition>): F
 function createFilterBuilder<TFields extends Fields>(): FilterBuilder<TFields> {
 	return {
 		eq(field, value) {
+			assertNoWildcardId(field, [value]);
+
 			return `${field}:=${formatValue(value)}` as Filter;
 		},
 		in(field, values) {
+			assertNoWildcardId(field, values);
+
 			return `${field}:=${formatValues(values)}` as Filter;
 		},
 		notEq(field, value) {
+			assertNoWildcardId(field, [value]);
+
 			return `${field}:!=${formatValue(value)}` as Filter;
 		},
 		notIn(field, values) {
+			assertNoWildcardId(field, values);
+
 			return `${field}:!=${formatValues(values)}` as Filter;
 		},
 		match(field, value) {
@@ -265,4 +285,16 @@ export function buildFilter<TFields extends Fields>(
 	const filter = filterBy?.(getFilterBuilder<TFields>());
 
 	return typeof filter === "string" ? filter : null;
+}
+
+/**
+ * Creates a filter outside of a request, like to store it with the results, or to use it for several requests. Accepts
+ * the same function as `filterBy`, which can return the filter: `filterBy: () => filter`. `null` without conditions.
+ */
+export function createFilter<TCollection extends Collection, TCondition extends Condition>(
+	/** Only for the types of its fields. */
+	_collection: TCollection,
+	filterBy: (f: FilterBuilder<TCollection["fields"]>) => TCondition,
+): [TCondition] extends [Filter] ? Filter : Filter | null {
+	return buildFilter(filterBy) as Filter;
 }

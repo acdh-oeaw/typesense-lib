@@ -1105,6 +1105,8 @@ test("getDocument returns `null` for ids that Typesense cannot filter by, withou
 
 	expect(await client.collection(collection).getDocument("a`b")).toBeNull();
 	expect(await client.collection(collection).getDocument("")).toBeNull();
+	/** Would return any document. */
+	expect(await client.collection(collection).getDocument("*")).toBeNull();
 	expect(calls).toHaveLength(0);
 });
 

@@ -15,6 +15,7 @@ import {
 	indexDocuments,
 	isTypesenseHealthy,
 	type SearchParams,
+	syncDocuments,
 } from "../src/index.ts";
 
 const options = {
@@ -529,6 +530,119 @@ test("counts selected values that Typesense tells apart from a returned one", as
 		{ value: "МОСКВА", count: 1 },
 		{ value: "cafe", count: 1 },
 	]);
+});
+
+test("deletes only the documents with the IDs, also unusual ones", async () => {
+	const name = `${alias}-ids`;
+	await index.collections.create(collection, { name });
+	const places = index.collection(collection, { name });
+	const unusual = [
+		"*",
+		"..",
+		".",
+		" a",
+		"a, b",
+		"a`b",
+		"a\\",
+		"a && b",
+		"https://example.com/ü?b=c",
+	];
+	const kept = ["a", "b", "A"];
+	const many = Array.from({ length: 1000 }, (_, id) => `document-with-a-long-id-${String(id)}`);
+	const importIds = (ids: Array<string>) =>
+		places.import(
+			ids.map((id) => {
+				return { id, title: "A", year: 1, persons: [] };
+			}),
+			{ action: "upsert" },
+		);
+	const getIds = async () => {
+		const stored = await Array.fromAsync(places.export({ includeFields: ["id"] }));
+
+		return stored.map(({ id }) => id).toSorted();
+	};
+
+	await importIds([...unusual, ...kept, ...many]);
+	expect(await places.deleteByIds([...unusual, ...many, "missing"])).toBe(1009);
+	expect(await getIds()).toStrictEqual(kept.toSorted());
+
+	await importIds(unusual);
+	for (const id of unusual) {
+		expect(await places.delete(id)).toBe(true);
+		expect(await places.delete(id)).toBe(false);
+	}
+	expect(await getIds()).toStrictEqual(kept.toSorted());
+	await expect(places.deleteByFilter((f) => f.eq("id", "*"))).rejects.toThrow("all documents");
+});
+
+test("replaces only the documents that match a filter, with a key for the documents", async () => {
+	const name = `${alias}-sync`;
+	const admin = createTypesenseAdminClient(options);
+	await index.collections.create(collection, { name });
+	await index.collection(collection, { name }).import(documents);
+	const key = await admin.keys.create({
+		description: name,
+		actions: ["documents:import", "documents:export", "documents:delete"],
+		collections: [name],
+	});
+
+	try {
+		const client = createTypesenseIndexClient({ ...options, apiKey: key.value });
+		const result = await syncDocuments(
+			collection,
+			[
+				{ ...documents[1]!, title: "Changed" },
+				{ id: "4", title: "New", year: 1950, persons: [] },
+			],
+			{ client, name, filterBy: (f) => f.range("year", { gte: 1900 }) },
+		);
+
+		expect(result).toStrictEqual({ importedCount: 2, deletedCount: 1 });
+		const stored = await Array.fromAsync(index.collection(collection, { name }).export());
+		expect(stored.map(({ id, title }) => [id, title]).toSorted()).toStrictEqual([
+			["1", documents[0]!.title],
+			["2", "Changed"],
+			["4", "New"],
+		]);
+	} finally {
+		await admin.keys.delete(key.id);
+	}
+});
+
+test("includes and excludes fields of a union", async () => {
+	const resources = defineCollection({
+		name: `${alias}-union`,
+		documentSchema: v.variant("type", [
+			v.object({ id: v.string(), type: v.literal("service"), label: v.string() }),
+			v.object({
+				id: v.string(),
+				type: v.literal("publication"),
+				label: v.string(),
+				year: v.pipe(v.number(), v.integer()),
+			}),
+		]),
+		fields: { label: {}, type: { facet: true } },
+	});
+	await index.collections.create(resources);
+	await index.collection(resources).import([
+		{ id: "1", type: "service", label: "A" },
+		{ id: "2", type: "publication", label: "B", year: 1900 },
+	]);
+
+	const params = { q: "*", queryBy: ["label"] } as const;
+	const excluded = await search
+		.collection(resources)
+		.search({ ...params, excludeFields: ["type"], sortBy: [] });
+	const included = await Array.fromAsync(
+		index.collection(resources).export({ includeFields: ["id"] }),
+	);
+
+	expect(excluded.hits.map(({ document }) => document as unknown)).toContainEqual({
+		id: "2",
+		label: "B",
+		year: 1900,
+	});
+	expect(included).toStrictEqual([{ id: "1" }, { id: "2" }]);
 });
 
 /** The actions and the collection that the readme lists. */
