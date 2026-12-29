@@ -6,6 +6,7 @@ import { defineCollection } from "./collection.ts";
 import {
 	type AnyFields,
 	formatFacetBy,
+	getComparisonKey,
 	getFacetCondition,
 	getFacetFilter,
 	isDisjunctive,
@@ -120,5 +121,82 @@ describe("isDisjunctive", () => {
 		expect(isDisjunctive({ ranges: {}, selected: ["old"] })).toBe(true);
 		expect(isDisjunctive({ mode: "or" })).toBe(false);
 		expect(isDisjunctive({ mode: "and", selected: ["city"] })).toBe(false);
+	});
+});
+
+describe("getComparisonKey", () => {
+	const create = (options: { symbolsToIndex?: Array<string>; tokenSeparators?: Array<string> }) =>
+		defineCollection({
+			name: "comparison",
+			documentSchema: v.object({
+				id: v.string(),
+				text: v.string(),
+				german: v.string(),
+				int: v.number(),
+				float: v.number(),
+			}),
+			fields: {
+				text: {},
+				german: { locale: "de" },
+				int: { type: "int64" },
+				float: { type: "float" },
+			},
+			...options,
+		});
+	const isEqual = (
+		field: string,
+		a: string | number,
+		b: string | number,
+		options: Parameters<typeof create>[0] = {},
+	) => getComparisonKey(create(options), field, a) === getComparisonKey(create(options), field, b);
+
+	/** Checked against Typesense 30.2. */
+	test("compares strings like Typesense", () => {
+		for (const [a, b] of [
+			["news", "NÉWS"],
+			["ne`ws", "news"],
+			["Straße", "strasse"],
+			["København", "kobenhavn"],
+			["Łódź", "lodz"],
+			["New-York", "newyork"],
+			["C#", "C +"],
+			["Jänner – März", "janner marz"],
+			["1.\u00A0Mai", "1mai"],
+			["Timișoara", "timisoara"],
+		] as const) {
+			expect(isEqual("text", a, b)).toBe(true);
+		}
+		for (const [a, b] of [
+			["new york", "newyork"],
+			["й", "и"],
+			["ά", "α"],
+			["Москва", "москва"],
+			["1.\u00A0Mai", "1 Mai"],
+			["Cafe\u0301", "Café"],
+			["مُحَمَّد", "محمد"],
+			["Ŋ", "ŋ"],
+			["ʿAbd", "Abd"],
+			["STRAẞE", "Straße"],
+			["10 £", "10"],
+		] as const) {
+			expect(isEqual("text", a, b)).toBe(false);
+		}
+	});
+
+	test("depends on the symbols and separators of the collection", () => {
+		expect(isEqual("text", "C#", "C", { symbolsToIndex: ["#"] })).toBe(false);
+		expect(isEqual("text", "Baden-Baden", "baden baden", { tokenSeparators: ["-"] })).toBe(true);
+		expect(isEqual("text", "Baden-Baden", "badenbaden", { tokenSeparators: ["-"] })).toBe(false);
+	});
+
+	test("only ignores the case with a locale", () => {
+		expect(isEqual("german", "News", "news")).toBe(true);
+		expect(isEqual("german", "New-York", "newyork")).toBe(false);
+	});
+
+	test("compares integers exactly, and floats with six digits", () => {
+		expect(isEqual("int", 1_234_567, "1234568")).toBe(false);
+		expect(isEqual("int", 1_234_567, "1234567")).toBe(true);
+		expect(isEqual("float", 3.141_592_65, "3.14159")).toBe(true);
 	});
 });

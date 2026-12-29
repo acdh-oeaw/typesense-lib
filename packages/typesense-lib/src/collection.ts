@@ -345,7 +345,10 @@ export interface CollectionOptions<
 	symbolsToIndex?: ReadonlyArray<string> | undefined;
 	/** Names of the synonym sets that searches use, created with the admin client. */
 	synonymSets?: ReadonlyArray<string> | undefined;
-	/** Stored with the collection, like a description, for those who manage the Typesense server. */
+	/**
+	 * Stored with the collection, like a description, for those who manage the Typesense server. `indexDocuments()` also
+	 * accepts metadata of a run, like the revision of the content.
+	 */
 	metadata?: CollectionMetadata | undefined;
 }
 
@@ -610,6 +613,7 @@ function isStringType(type: FieldType): boolean {
  * derived from the schema. Searches use it for the fields that they can query, filter, facet and sort by, and to type
  * and validate the documents in their results.
  */
+/* @__NO_SIDE_EFFECTS__ */
 export function defineCollection<
 	const TSchema extends DocumentSchema,
 	const TOptions extends FieldsOptions<TSchema>,
@@ -680,10 +684,10 @@ function getObjectSchema(schema: DocumentSchema): v.ObjectSchema<v.ObjectEntries
 }
 
 /**
- * Validates documents with only the included fields and `id`, or without the excluded ones, like Typesense returns
+ * The schema of documents with only the included fields and `id`, or without the excluded ones, like Typesense returns
  * them. Needs an object schema of the documents.
  */
-export function selectDocumentSchema(
+function selectDocumentSchema(
 	collection: Collection,
 	selection: {
 		includeFields?: ReadonlyArray<string> | undefined;
@@ -703,6 +707,57 @@ export function selectDocumentSchema(
 	return firstExcluded == null
 		? v.pick(objectSchema, ["id", ...includeFields.filter((field) => field !== "id")])
 		: v.omit(objectSchema, [firstExcluded, ...excludeFields]);
+}
+
+/** Entries whose key a document can leave out. */
+const optionalKeyTypes = new Set(["exact_optional", "nullish", "optional"]);
+
+function acceptsNull(node: SchemaNode): boolean {
+	if (node.type === "null" || node.type === "nullable" || node.type === "nullish") {
+		return true;
+	}
+
+	if (unionTypes.has(node.type)) {
+		return (Object.values(node.options ?? {}) as Array<SchemaNode>).some(acceptsNull);
+	}
+
+	return node.wrapped != null && acceptsNull(node.wrapped);
+}
+
+/**
+ * Validates the documents that Typesense returns, with the selected fields. Typesense removes `null` from indexed
+ * top-level fields when it stores a document, so a field like `v.nullable()`, which must exist, is `null` again.
+ */
+export function createDocumentParser(
+	collection: Collection,
+	selection: Parameters<typeof selectDocumentSchema>[1],
+): (document: unknown) => v.SafeParseResult<v.GenericSchema> {
+	const schema = selectDocumentSchema(collection, selection);
+	const { nodes } = unwrap(schema as unknown as SchemaNode);
+	const nullableFields = Object.keys(collection.fields).filter((field) =>
+		nodes.some(({ entries }) => {
+			const entry = entries?.[field];
+
+			return entry != null && !optionalKeyTypes.has(entry.type) && acceptsNull(entry);
+		}),
+	);
+
+	return (document) => {
+		const result = v.safeParse(schema, document);
+
+		if (result.success || typeof document !== "object" || document == null) {
+			return result;
+		}
+
+		const removedFields = nullableFields.filter((field) => !(field in document));
+
+		return removedFields.length > 0
+			? v.safeParse(schema, {
+					...document,
+					...Object.fromEntries(removedFields.map((field) => [field, null])),
+				})
+			: result;
+	};
 }
 
 export interface CollectionNameOptions {

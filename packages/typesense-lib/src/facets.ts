@@ -263,19 +263,87 @@ export function getFacetFilter<
 }
 
 /**
- * Equal for values that a filter may not tell apart: Typesense ignores case, accents and symbols of strings, and returns
- * the values of a number facet with six digits. May also be equal for other values.
+ * Equal for values that a filter doesn't tell apart, of the selection or the counts of a facet. Typesense compares strings
+ * by their words, without the case and accents of common Latin letters, and symbols that are not indexed, and returns
+ * `float` values with six digits. Differs for some rare characters that Typesense replaces, like "ⓐ", but should never be
+ * equal for values that a filter tells apart, because their documents would then not be counted.
  */
-export function getComparisonKey(value: string | number | boolean): string {
-	if (typeof value === "number") {
-		return value.toPrecision(6);
+export function getComparisonKey(
+	collection: Collection,
+	field: string,
+	value: string | number | boolean,
+): string {
+	const resolved = collection.fields[field];
+	const type = resolved?.type;
+
+	if (type === "float" || type === "float[]") {
+		return Number(value).toPrecision(6);
 	}
 
-	/** Upper case, which replaces "ß" with "SS", like Typesense. */
-	return String(value)
+	if (type !== "string" && type !== "string[]") {
+		return String(value);
+	}
+
+	/** Typesense splits the text of other locales into words by other rules, so only the case is ignored. */
+	if ((resolved?.options.locale ?? "en") !== "en") {
+		return String(value).toLowerCase();
+	}
+
+	const separators = new Set([" ", "\n", ...(collection.tokenSeparators ?? [])]);
+	const symbols = new Set(collection.symbolsToIndex);
+	const characters = Array.from(String(value), (character) => {
+		if (separators.has(character)) {
+			return " ";
+		}
+
+		return symbols.has(character) ? character : foldCharacter(character);
+	});
+
+	return characters.join("").trim().split(/ +/).join(" ");
+}
+
+/** Latin letters that Typesense replaces, but which Unicode doesn't decompose. */
+const latinLetters = new Map([
+	["æ", "ae"],
+	["ð", "d"],
+	["đ", "d"],
+	["ħ", "h"],
+	["ı", "i"],
+	["ł", "l"],
+	["ø", "o"],
+	["œ", "oe"],
+	["ß", "ss"],
+	["þ", "th"],
+	["ŧ", "t"],
+]);
+
+/** Typesense replaces the letters of these blocks, except for "×", "÷" and "ŋ", and a few others, like "ș" and "ẁ". */
+const foldedLetter =
+	/[\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u0149\u014C-\u017F\u0218-\u021B\u1E80-\u1E85\u1EF2\u1EF3]/;
+
+/** Spaces, quotes, dashes and other marks, which Typesense removes like the symbols of ASCII. Others are indexed. */
+const removedMark =
+	/[\u00A0\u00A1\u00A6\u00A8\u00AB\u00AD\u00B1\u00B4\u00B7\u00B8\u00BB\u00BF\u00F7\u02B9-\u02BD\u2002-\u2006\u2008-\u200A\u2010-\u2015\u2018-\u2020\u2024-\u2026\u2032-\u2034\u2039\u203A]/;
+
+/** All other characters are only equal to themselves, so "й" is neither "Й" nor "и". */
+function foldCharacter(character: string): string {
+	if (character <= "\u007F") {
+		return /[a-z0-9]/i.test(character) ? character.toLowerCase() : "";
+	}
+
+	if (removedMark.test(character)) {
+		return "";
+	}
+
+	if (!foldedLetter.test(character)) {
+		return character;
+	}
+
+	const letter = character.toLowerCase();
+
+	return (latinLetters.get(letter) ?? letter)
 		.normalize("NFKD")
-		.toUpperCase()
-		.replaceAll(/[^\p{L}\p{N}]/gu, "");
+		.replaceAll(/[\p{M}\u00B7\u02BC]/gu, "");
 }
 
 /** Facets that need their own search for their counts, without their own selection. */

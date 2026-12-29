@@ -68,7 +68,27 @@ export class NetworkError extends RequestError {
 	}
 }
 
-/** The response has an error status. `body` holds the start of the response body, the rest is discarded. */
+/** The `message` in the body of an error response of Typesense, or `null` for another body, like of a proxy. */
+export function getBodyMessage(body: string): string | null {
+	try {
+		const data = JSON.parse(body) as unknown;
+
+		return typeof data === "object" &&
+			data != null &&
+			"message" in data &&
+			typeof data.message === "string" &&
+			data.message !== ""
+			? data.message
+			: null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * The response has an error status. The error message includes the one of Typesense. `body` holds the start of the
+ * response body, the rest is discarded.
+ */
 export class HttpError extends RequestError {
 	override readonly name = "HttpError";
 	readonly status: number;
@@ -77,7 +97,10 @@ export class HttpError extends RequestError {
 
 	constructor(options: RequestErrorOptions & { body: string; response: Response }) {
 		const { body, response } = options;
-		super(`${String(response.status)} ${response.statusText}`, options);
+		/** HTTP/2 has no status text. */
+		const status = `${String(response.status)} ${response.statusText}`.trim();
+		const message = getBodyMessage(body);
+		super(message != null ? `${status}: ${message}` : status, options);
 		this.status = response.status;
 		this.headers = response.headers;
 		this.body = body;

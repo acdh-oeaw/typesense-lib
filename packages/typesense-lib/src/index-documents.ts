@@ -1,5 +1,16 @@
-import type { Collection, CollectionNameOptions, DocumentInputOf } from "./collection.ts";
-import type { CollectionDocuments, ImportOptions, TypesenseIndexClient } from "./index-client.ts";
+import type {
+	Collection,
+	CollectionMetadata,
+	CollectionNameOptions,
+	DocumentInputOf,
+} from "./collection.ts";
+import { CollectionNotFoundError, ignoreCollectionNotFound } from "./errors.ts";
+import type {
+	CollectionDocuments,
+	CollectionInfo,
+	ImportOptions,
+	TypesenseIndexClient,
+} from "./index-client.ts";
 
 /** The `name` is that of the alias, which is the name of the collection by default. */
 export interface IndexDocumentsOptions extends CollectionNameOptions {
@@ -20,6 +31,11 @@ export interface IndexDocumentsOptions extends CollectionNameOptions {
 	 * indexing script. The API key then needs the action `aliases:get`, and access to that collection.
 	 */
 	deletePreviousCollection?: boolean | undefined;
+	/**
+	 * Stored with the new collection, in addition to the `metadata` of the definition, like the revision of the content
+	 * that it was built from, which `collections.retrieve()` returns for the alias.
+	 */
+	metadata?: CollectionMetadata | undefined;
 	/** Of the import, like smaller batches for large documents. */
 	importOptions?: Pick<ImportOptions, "batchSize" | "timeout"> | undefined;
 }
@@ -29,9 +45,11 @@ const aliasMetadataKey = "typesense_lib_alias";
 
 /**
  * Indexes the documents in a new collection, switches the alias to it, and deletes previous collections, so that search
- * keeps working with the previous documents until all new ones are indexed. Runs must not overlap, because Typesense
- * accepts an alias of a collection that another run has deleted. Only deletes collections that it created for the alias,
- * unless `deletePreviousCollection` is set.
+ * keeps working with the previous documents until all new ones are indexed. Only deletes collections that it created for
+ * the alias, unless `deletePreviousCollection` is set.
+ *
+ * When runs overlap, the one that started last wins, and an earlier one that it overtakes resolves without switching the
+ * alias to its own documents. Avoid it anyway, because each run indexes all documents.
  */
 export async function indexDocuments<TCollection extends Collection>(
 	collection: TCollection,
@@ -44,11 +62,12 @@ export async function indexDocuments<TCollection extends Collection>(
 		client,
 		deletePreviousCollection = false,
 		importOptions,
+		metadata,
 		name: alias = collection.name,
 		now = Date.now(),
 	} = options;
 
-	const next = `${alias}_${String(now)}`;
+	const next: Run = { name: `${alias}_${String(now)}`, timestamp: now };
 	const existing = (await client.collections.list()).map(({ name }) => name);
 
 	if (existing.includes(alias)) {
@@ -67,13 +86,16 @@ export async function indexDocuments<TCollection extends Collection>(
 	}
 
 	await client.collections.create(
-		{ ...collection, metadata: { ...collection.metadata, [aliasMetadataKey]: alias } },
-		{ name: next },
+		{
+			...collection,
+			metadata: { ...collection.metadata, ...metadata, [aliasMetadataKey]: alias },
+		},
+		{ name: next.name },
 	);
 
 	try {
 		const { count } = await client
-			.collection(collection, { name: next })
+			.collection(collection, { name: next.name })
 			.import(documents, importOptions);
 
 		if (count === 0 && !allowEmpty) {
@@ -82,25 +104,119 @@ export async function indexDocuments<TCollection extends Collection>(
 			);
 		}
 	} catch (error) {
+		/** A later run that finished first has deleted the collection. */
+		if (error instanceof CollectionNotFoundError) {
+			const collections = await client.collections.list().catch(() => []);
+
+			if (getNextRun(getRuns(collections, alias), next) != null) {
+				return;
+			}
+		}
+
 		/** When this fails as well, the next run deletes the collection. */
-		await client.collections.delete(next).catch(() => undefined);
+		await client.collections.delete(next.name).catch(() => undefined);
 
 		throw error;
 	}
 
 	/** When this fails, the alias may still have been switched, so the new collection must not be deleted. */
-	await client.aliases.upsert(alias, next);
+	if (!(await switchAlias(client, alias, next))) {
+		return;
+	}
 
-	const previous = (await client.collections.list()).filter(({ name, metadata }) => {
+	const collections = await client.collections.list();
+	const previous = getRuns(collections, alias)
+		.filter(({ timestamp }) => timestamp < now)
+		.map(({ name }) => name);
+
+	if (adopted != null && collections.some(({ name }) => name === adopted)) {
+		previous.push(adopted);
+	}
+
+	if (previous.length === 0) {
+		return;
+	}
+
+	await Promise.all(
+		[...new Set(previous)].map((name) => ignoreCollectionNotFound(client.collections.delete(name))),
+	);
+
+	/**
+	 * An earlier run that overlaps may have switched the alias to its collection, just before it was deleted. Also when a
+	 * later run has deleted the new collection by now, because it may not know about the earlier one.
+	 */
+	await switchAlias(client, alias, next, { isRepair: true });
+}
+
+/** A collection that a run of `indexDocuments()` created. */
+interface Run {
+	name: string;
+	timestamp: number;
+}
+
+/**
+ * Switches the alias to the collection of the run, unless a later run has deleted it, and returns whether it did.
+ *
+ * Typesense accepts an alias of a collection that does not exist, and cannot switch it on a condition, so runs that
+ * overlap could leave the alias on a deleted collection. To prevent that, each run checks that the collection still
+ * exists after switching, and switches again after deleting others. Whichever of two runs is last then repairs the alias.
+ * It doesn't read the alias, which the API key may not be allowed to.
+ */
+async function switchAlias(
+	client: IndexDocumentsOptions["client"],
+	alias: string,
+	run: Run,
+	{ isRepair = false }: { isRepair?: boolean } = {},
+): Promise<boolean> {
+	let target = run;
+	let isSwitched = false;
+
+	for (;;) {
+		const runs = getRuns(await client.collections.list(), alias);
+
+		if (runs.some(({ name }) => name === target.name)) {
+			if (isSwitched) {
+				return target === run;
+			}
+		} else {
+			const next = getNextRun(runs, target);
+
+			if (next == null) {
+				throw new Error(
+					`The collection "${target.name}" was deleted before the alias "${alias}" was switched to it.`,
+				);
+			}
+
+			/** The later run has switched the alias before it deleted the collection. */
+			if (!isSwitched && !isRepair) {
+				return false;
+			}
+
+			target = next;
+		}
+
+		await client.aliases.upsert(alias, target.name);
+		isSwitched = true;
+	}
+}
+
+/** The collections that `indexDocuments()` created for the alias. */
+function getRuns(collections: ReadonlyArray<CollectionInfo>, alias: string): Array<Run> {
+	return collections.flatMap(({ name, metadata }) => {
 		const timestamp = getTimestamp(name, alias);
 
-		return (
-			name === adopted ||
-			(metadata[aliasMetadataKey] === alias && timestamp != null && timestamp < now)
-		);
+		return metadata[aliasMetadataKey] === alias && timestamp != null ? [{ name, timestamp }] : [];
 	});
+}
 
-	await Promise.all(previous.map(({ name }) => client.collections.delete(name)));
+/**
+ * The run after another one whose collection was deleted. The first, because it has deleted the other one, so it is
+ * complete, while later ones may still be importing.
+ */
+function getNextRun(runs: ReadonlyArray<Run>, { timestamp }: Run): Run | undefined {
+	return runs
+		.filter((run) => run.timestamp > timestamp)
+		.toSorted((a, b) => a.timestamp - b.timestamp)[0];
 }
 
 function getTimestamp(collection: string, alias: string): number | null {

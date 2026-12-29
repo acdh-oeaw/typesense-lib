@@ -201,10 +201,19 @@ Definitions:
   still validate documents, use `v.pipe(v.string(), v.picklist([...]))`. Unknown values then match nothing. Facet values
   and documents to index are then typed as `string` too.
 
+- Keep constants that client components need, like the options of a picklist, in a separate module that the definition
+  imports. Importing them from the module that calls `defineCollection()` can add this library to the browser bundle.
+
 Indexing:
 
 - Documents are sent as the input of the schema, and results contain its output, like a `Date` for a transformed string.
-- Runs of `indexDocuments()` for the same alias must not overlap.
+- When runs of `indexDocuments()` for the same alias overlap, the one that started last wins, and the others resolve.
+  Avoid it, because each indexes all documents.
+- To skip indexing when nothing changed, pass `metadata: { revision }` to `indexDocuments()`, and compare it with
+  `(await indexClient.collections.retrieve(letters.name))?.metadata.revision`, which needs the action `collections:get`.
+- For a collection with a fixed name, without an alias, use `collections.create(letters, { ifNotExists: true })`, and
+  `collections.reset(letters)` in tests. `collections.delete()` with the name of an alias deletes the collection behind it.
+- Typesense removes `null` from indexed fields. Results have it again for `v.nullable()`, but not for `v.nullish()`.
 - `indexDocuments()` throws without documents, unless `allowEmpty` is set, and for a collection with the name of the alias.
 - When the document schema changes, index before deploying the app, because searches throw a `ValidationError` for a
   document that doesn't match it. With `onInvalidDocument`, an option of the client and of each search, they leave out and
@@ -222,7 +231,11 @@ Searching:
 - In filters, values with a backtick throw a `FilterValueError`, so handle it when filtering by user input. Selected facet
   values and `getDocument()` don't throw. Never try to escape a backtick with a backslash, which Typesense doesn't support.
 - Limit the number of selected facet values from a URL. When a facet has more values than `maxFacetValues`, each selected
-  one outside the most frequent takes another search.
+  one outside the most frequent takes another search. `addSelectedValues: false` only returns values that documents have.
+- A selected value that is only written differently from a counted one, like "NEWS" for "news", is not in the counts.
+- Documents without a value are sorted last, but first for a string in `desc` order. Change it with `missingValues` in
+  `sortBy`.
+- Results have `perPage` and `totalPages`, so don't calculate them.
 - `highlightFields` must be in `queryBy`. Highlights are segments of text, not HTML, so render them without
   `innerHTML`.
 - `perPage` is at most 250. For all results, use `searchAll()`, or `export()` of the index client.
@@ -232,7 +245,7 @@ Searching:
 - The types of facet values and group keys come from the schema, but only documents are validated.
 - `includeFields` and `excludeFields` only accept top-level fields, and not both. They skip checks of the whole document
   schema, and throw when it transforms the whole document.
-- `additionalParams` cannot replace params that the client sets, and must not change the shape of the response, like
+- `additionalParams` throws for params that the client sets, like `sort_by` together with `sortBy`, and must not change the shape of the response, like
   `group_by`.
 
 Errors:
@@ -259,3 +272,5 @@ Don't look for these in the package, or invent options for them.
 | Analytics, conversations, natural language and image search   | The HTTP API                                                                                                                                     |
 | Fields with `v.intersect()`, `v.lazy()` or `v.record()`       | An object schema with the fields. Types may accept the others, but `defineCollection()` throws                                                   |
 | Values of different types in a field, like `string \| number` | A field for each type                                                                                                                            |
+| Several nodes of a cluster                                    | A load balancer in front of them. Clients accept one `url`, which retries also use                                                               |
+| Caching results                                               | A cache of the app or its framework, or a custom `fetch`, see "Caching" in the readme                                                            |

@@ -28,7 +28,7 @@
 		"access": "public"
 	},
 	"scripts": {
-		"build": "rm -rf ./dist && bun build ./src/index.ts --outdir ./dist --target browser --packages external --sourcemap=linked --dts",
+		"build": "rm -rf ./dist && bun build ./src/{index,admin-client,collection,errors,facets,filter,highlight,http,index-client,index-documents,request/errors,request/request,search-client}.ts --splitting --root ./src --outdir ./dist --target browser --packages external --sourcemap=linked --dts",
 		"types:check": "bun check"
 	},
 	"devDependencies": {

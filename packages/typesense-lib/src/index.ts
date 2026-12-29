@@ -70,6 +70,7 @@ export {
 	type Alias,
 	type CollectionDocuments,
 	type CollectionInfo,
+	type CreateCollectionOptions,
 	createTypesenseIndexClient,
 	type ExportOptions,
 	type FieldDifference,

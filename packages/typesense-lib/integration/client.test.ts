@@ -198,14 +198,10 @@ describe("search", () => {
 		}
 		expect((await select("or", ["`", "Anna"])).found).toBe(1);
 
-		/** Typesense matches these with values that are written differently. */
+		/** Typesense matches the first two with values that are written differently, which already count them. */
 		const { facets, found } = await select("or", ["anna", "strasse", "Nobody"]);
 		expect(found).toBe(2);
-		expect(facets["persons.name"].slice(3)).toStrictEqual([
-			{ value: "anna", count: 1 },
-			{ value: "strasse", count: 1 },
-			{ value: "Nobody", count: 0 },
-		]);
+		expect(facets["persons.name"].slice(3)).toStrictEqual([{ value: "Nobody", count: 0 }]);
 
 		expect(await places.getDocument("a`b")).toBeNull();
 		expect(await places.getDocument("")).toBeNull();
@@ -373,6 +369,168 @@ test("creates a vector field with additional options", async () => {
 	expect(reason).toBeInstanceOf(HttpError);
 });
 
+test("creates a collection that does not exist, and resets one, but not that of an alias", async () => {
+	const name = `${alias}-reset`;
+	const count = async () => (await index.collections.retrieve(name))?.numDocuments;
+
+	await expect(index.collections.delete(name)).rejects.toBeInstanceOf(CollectionNotFoundError);
+	await index.collections.create(collection, { name, ifNotExists: true });
+	await index.collection(collection, { name }).import(documents);
+	await index.collections.create(collection, { name, ifNotExists: true });
+	expect(await count()).toBe(3);
+
+	await index.collections.reset(collection, { name });
+	expect(await count()).toBe(0);
+	await index.collections.delete(name);
+	await index.collections.reset(collection, { name });
+	expect(await count()).toBe(0);
+
+	const existing = await getCollections();
+	await index.collections.create(collection, { name: alias, ifNotExists: true });
+	await expect(index.collections.reset(collection, { name: alias })).rejects.toThrow("alias");
+	expect((await getCollections()).toSorted()).toStrictEqual(existing.toSorted());
+});
+
+test("keeps the alias on an existing collection when runs overlap", async () => {
+	const name = `${alias}-overlap`;
+	const createClient = (delay: number) => {
+		return {
+			...index,
+			aliases: {
+				...index.aliases,
+				async upsert(...args: Parameters<typeof index.aliases.upsert>) {
+					await Bun.sleep(delay);
+					await index.aliases.upsert(...args);
+				},
+			},
+		};
+	};
+
+	try {
+		await Promise.all(
+			[300, 0, 100].map((delay, now) =>
+				indexDocuments(collection, documents, { client: createClient(delay), name, now }),
+			),
+		);
+
+		const { found } = await search
+			.collection(collection, { name })
+			.search({ q: "*", queryBy: ["title"] });
+		expect(found).toBe(3);
+		expect(await index.aliases.retrieve(name)).toBe(`${name}_2`);
+	} finally {
+		await index.aliases.delete(name);
+	}
+});
+
+test("returns `null` that was indexed, and sorts missing values first or last", async () => {
+	const nullable = defineCollection({
+		name: `${alias}-nullable`,
+		documentSchema: v.object({
+			id: v.string(),
+			title: v.nullable(v.string()),
+			year: v.nullable(v.pipe(v.number(), v.integer())),
+			person: v.nullable(v.object({ name: v.nullable(v.string()) })),
+		}),
+		fields: { title: { sort: true }, year: {}, "person.name": {} },
+	});
+	const nullableDocuments = [
+		{ id: "1", title: null, year: null, person: { name: null } },
+		{ id: "2", title: "a", year: 1, person: null },
+		{ id: "3", title: "b", year: 2, person: { name: "Anna" } },
+	];
+	await index.collections.create(nullable);
+	await index.collection(nullable).import(nullableDocuments);
+
+	const places = search.collection(nullable);
+	const { hits } = await places.search({
+		q: "*",
+		queryBy: [],
+		sortBy: [{ field: "year", order: "asc", missingValues: "first" }],
+	});
+	expect(hits.map(({ document }) => document)).toStrictEqual(nullableDocuments);
+	expect(await Array.fromAsync(index.collection(nullable).export())).toStrictEqual(
+		nullableDocuments,
+	);
+
+	const sort = async (
+		field: "title" | "year",
+		order: "asc" | "desc",
+		missingValues?: "first" | "last",
+	) => {
+		const result = await places.search({
+			q: "*",
+			queryBy: [],
+			sortBy: [{ field, order, missingValues }],
+		});
+
+		return result.hits.map(({ document }) => document.id).join("");
+	};
+	/** The defaults that the types document. */
+	expect(await sort("year", "asc")).toBe("231");
+	expect(await sort("year", "desc")).toBe("321");
+	expect(await sort("title", "asc")).toBe("231");
+	expect(await sort("title", "desc")).toBe("132");
+	expect(await sort("title", "desc", "last")).toBe("321");
+});
+
+test("returns the number of pages, and errors with the message of Typesense", async () => {
+	const name = `${alias}-paged`;
+	await index.collections.create(collection, { name });
+	await index.collection(collection, { name }).import(
+		Array.from({ length: 11 }, (_, id) => ({
+			id: String(id),
+			title: "A",
+			year: id,
+			persons: [],
+		})),
+	);
+	const params = { q: "*", queryBy: ["title"] } as const;
+	const places = search.collection(collection, { name });
+	const request = defineSearch(collection, params, { name });
+
+	expect(await places.search(params)).toMatchObject({ found: 11, perPage: 10, totalPages: 2 });
+	expect(await places.search({ ...params, perPage: 4 })).toMatchObject({
+		perPage: 4,
+		totalPages: 3,
+	});
+	expect(await search.unionSearch([request])).toMatchObject({ perPage: 10, totalPages: 2 });
+	expect(await places.groupedSearch({ ...params, groupBy: ["year"], perPage: 5 })).toMatchObject({
+		found: 11,
+		totalPages: 3,
+	});
+
+	const tooMany = defineSearch(collection, { ...params, perPage: 300 }, { name });
+	await expect(places.search(tooMany.params)).rejects.toThrow("250 hits");
+	await expect(search.multiSearch([tooMany])).rejects.toThrow("250 hits");
+});
+
+test("counts selected values that Typesense tells apart from a returned one", async () => {
+	const name = `${alias}-facets`;
+	await index.collections.create(collection, { name });
+	await index.collection(collection, { name }).import(
+		["Москва", "Москва", "МОСКВА", "Café"].map((title, id) => ({
+			id: String(id),
+			title: "A",
+			year: id,
+			persons: [{ name: title }],
+		})),
+	);
+	const { facets, found } = await search.collection(collection, { name }).facetedSearch({
+		q: "*",
+		queryBy: ["title"],
+		facets: { "persons.name": { mode: "or", selected: ["Москва", "МОСКВА", "cafe"] } },
+		maxFacetValues: 1,
+	});
+
+	expect(found).toBe(4);
+	expect(facets["persons.name"]).toStrictEqual([
+		{ value: "Москва", count: 2 },
+		{ value: "МОСКВА", count: 1 },
+		{ value: "cafe", count: 1 },
+	]);
+});
+
 /** The actions and the collection that the readme lists. */
 test("indexes and searches with keys limited to the collection", async () => {
 	const admin = createTypesenseAdminClient(options);
@@ -393,11 +551,23 @@ test("indexes and searches with keys limited to the collection", async () => {
 		actions: ["documents:search"],
 		collections: [alias],
 	});
+	const metadataKey = await admin.keys.create({
+		description: alias,
+		actions: ["collections:get"],
+		collections: [alias],
+	});
 
 	try {
 		await indexDocuments(collection, documents, {
 			client: createTypesenseIndexClient({ ...options, apiKey: indexKey.value }),
+			metadata: { revision: "abc" },
 			now: 3,
+		});
+		/** By the alias. */
+		const metadataClient = createTypesenseIndexClient({ ...options, apiKey: metadataKey.value });
+		expect(await metadataClient.collections.retrieve(alias)).toMatchObject({
+			name: `${alias}_3`,
+			metadata: { revision: "abc" },
 		});
 		const client = createTypesenseSearchClient({ ...options, apiKey: searchKey.value });
 		const result = await client.collection(collection).search({ q: "*", queryBy: ["title"] });
@@ -406,5 +576,6 @@ test("indexes and searches with keys limited to the collection", async () => {
 	} finally {
 		await admin.keys.delete(indexKey.id);
 		await admin.keys.delete(searchKey.id);
+		await admin.keys.delete(metadataKey.id);
 	}
 });

@@ -5,6 +5,7 @@ import { request } from "./request/request.ts";
 import {
 	type Collection,
 	type CollectionNameOptions,
+	createDocumentParser,
 	type DocumentInputOf,
 	type DocumentOf,
 	type FacetField,
@@ -18,7 +19,6 @@ import {
 	type InfixField,
 	type NumberField,
 	type QueryField,
-	selectDocumentSchema,
 	type SortField,
 	type StringField,
 	type TopLevelField,
@@ -72,9 +72,27 @@ import { type ClientOptions, createEndpoint, createHeaders, segment } from "./ht
 type FieldsOf<TCollection extends Collection> = TCollection["fields"];
 
 export type SortBy<TFields extends Fields> =
-	| { field: SortField<TFields> | "_text_match"; order: "asc" | "desc" }
+	| {
+			field: SortField<TFields> | "_text_match";
+			order: "asc" | "desc";
+			missingValues?: undefined;
+	  }
+	| {
+			field: SortField<TFields>;
+			order: "asc" | "desc";
+			/**
+			 * Where documents without a value are sorted. By default last, except for a string in `desc` order, where they are
+			 * first.
+			 */
+			missingValues?: "first" | "last" | undefined;
+	  }
 	/** By the distance from a point of latitude and longitude. */
-	| { field: GeopointField<TFields>; from: readonly [number, number]; order: "asc" | "desc" };
+	| {
+			field: GeopointField<TFields>;
+			from: readonly [number, number];
+			order: "asc" | "desc";
+			missingValues?: undefined;
+	  };
 
 export type InfixMode = "off" | "always" | "fallback";
 
@@ -171,7 +189,8 @@ export interface SearchParams<
 	/** The default is 10, and the maximum 250. */
 	perPage?: number | undefined;
 	/**
-	 * Parameters that the client does not support yet, which must not change the shape of the response.
+	 * Parameters that the client does not support yet, which must not change the shape of the response. Throws for one that
+	 * the client sends itself, like `sort_by` together with `sortBy`.
 	 *
 	 * @see {@link https://typesense.org/docs/latest/api/search.html#search-parameters}
 	 */
@@ -236,6 +255,10 @@ export interface SearchResult<
 	/** Number of documents in the collection. */
 	outOf: number;
 	page: number;
+	/** That the search used, also by default. */
+	perPage: number;
+	/** Pages with hits, or 0 when `perPage` is 0. For a grouped search, pages count groups. */
+	totalPages: number;
 	hits: Array<SearchHit<TCollection, THighlight, TDistance, TSelect>>;
 	/** A facet without values is an empty list, not missing. */
 	facets: Facets<TFacet, FieldsOf<TCollection>>;
@@ -299,6 +322,7 @@ interface AnySearchParams extends Omit<
 				field: string;
 				from?: readonly [number, number] | undefined;
 				order: "asc" | "desc";
+				missingValues?: "first" | "last" | undefined;
 		  }>
 		| undefined;
 	highlightFields?:
@@ -388,6 +412,10 @@ export interface UnionSearchResult<THit> {
 	/** Number of documents in the collections. */
 	outOf: number;
 	page: number;
+	/** That the search used, also by default. */
+	perPage: number;
+	/** Pages with hits, or 0 when `perPage` is 0. */
+	totalPages: number;
 	/** Ranked together, like the hits of one search. */
 	hits: Array<THit>;
 }
@@ -412,6 +440,13 @@ export interface FacetedSearchParams<
 > {
 	/** Filters the documents by the selected values, in addition to `filterBy`, and counts the values of each facet. */
 	facets: TFacets;
+	/**
+	 * Adds selected values of facets in `or` mode that are not in the counts, like those outside the most frequent ones, or
+	 * those that no document has, with a count of 0. A value that is only written differently from one in the counts, like
+	 * in another case, is never added. The default is `true`. `false` only returns the values of documents, and never
+	 * sends a second request.
+	 */
+	addSelectedValues?: boolean | undefined;
 	/** Of a string facet, counted like the facet, so without its own selection in `or` mode. */
 	facetQuery?:
 		FacetQuery<NoInfer<keyof TFacets & string> & StringField<FieldsOf<TCollection>>> | undefined;
@@ -674,6 +709,10 @@ function formatSortBy(sortBy: NonNullable<AnySearchParams["sortBy"]>[number]): s
 		return `${sortBy.field}(${String(sortBy.from[0])}, ${String(sortBy.from[1])}):${sortBy.order}`;
 	}
 
+	if (sortBy.missingValues != null) {
+		return `${sortBy.field}(missing_values: ${sortBy.missingValues}):${sortBy.order}`;
+	}
+
 	return `${sortBy.field}:${sortBy.order}`;
 }
 
@@ -743,9 +782,26 @@ function getFacetLimit(
 	return Math.max(maxFacetValues + 1, ...rangeCounts);
 }
 
+type SearchParameters = Record<string, string | number | boolean>;
+
 export function getSearchParameters(
 	params: AnySearchParams,
-): Record<string, string | number | boolean> {
+	groupParameters?: SearchParameters,
+): SearchParameters {
+	const parameters = { ...getOwnParameters(params), ...groupParameters };
+	const conflicts = Object.keys(params.additionalParams ?? {}).filter((key) => key in parameters);
+
+	if (conflicts.length > 0) {
+		throw new TypeError(
+			`The client sets ${conflicts.map((key) => `\`${key}\``).join(", ")} itself, so \`additionalParams\` cannot.`,
+		);
+	}
+
+	return { ...params.additionalParams, ...parameters };
+}
+
+/** The parameters that the client sets. */
+function getOwnParameters(params: AnySearchParams): SearchParameters {
 	/** Typesense would exclude the fields from those it includes. */
 	if ((params.excludeFields?.length ?? 0) > 0 && (params.includeFields?.length ?? 0) > 0) {
 		throw new TypeError("Cannot both include and exclude fields.");
@@ -762,7 +818,6 @@ export function getSearchParameters(
 	const fullHighlightFields = highlightFields.filter(({ full }) => full).map(({ field }) => field);
 
 	return {
-		...params.additionalParams,
 		q: params.q,
 		...getQueryParameters(params.queryBy),
 		...(filter != null ? { filter_by: filter } : undefined),
@@ -825,6 +880,9 @@ export function getSearchParameters(
 	};
 }
 
+/** Additional params of a page, which searches that only count documents set themselves. */
+const pageParameters = new Set(["limit", "offset", "page", "per_page"]);
+
 /** The params that decide which documents match, which searches that count them need too. */
 function getMatchingParams(
 	params: AnySearchParams,
@@ -837,24 +895,37 @@ function getMatchingParams(
 		queryBy: params.queryBy,
 		dropTokensThreshold: params.dropTokensThreshold,
 		typoTokensThreshold: params.typoTokensThreshold,
-		additionalParams: params.additionalParams,
+		additionalParams: Object.fromEntries(
+			Object.entries(params.additionalParams ?? {}).filter(([key]) => !pageParameters.has(key)),
+		),
 	};
 }
 
 const snippetSchema = v.object({ snippet: v.string(), value: v.optional(v.string()) });
 
-const hitSchema = v.object({
+/** Not read from the schema, because bundlers then cannot remove it when it is not used. */
+const hitEntries = {
 	document: v.unknown(),
 	highlight: v.optional(v.record(v.string(), v.unknown()), {}),
 	/** Only when sorting by distance. */
 	geo_distance_meters: v.optional(v.record(v.string(), v.number()), {}),
 	curated: v.optional(v.boolean(), false),
-});
+};
+
+const hitSchema = v.object(hitEntries);
+
+const defaultPerPage = 10;
+
+function getTotalPages(found: number, perPage: number): number {
+	return perPage > 0 ? Math.ceil(found / perPage) : 0;
+}
 
 const responseSchema = v.object({
 	found: v.number(),
 	out_of: v.number(),
 	page: v.number(),
+	/** Also has the value of a scoped key or a preset. */
+	request_params: v.optional(v.object({ per_page: v.optional(v.number()) }), {}),
 	/** Grouped searches respond with `grouped_hits` instead. */
 	hits: v.optional(v.array(hitSchema), []),
 	found_docs: v.optional(v.number()),
@@ -954,10 +1025,10 @@ function createHitParser(
 	handleIssues?: HandleIssues,
 ): HitParser {
 	const highlightTree = getPathTree(params.highlightFields);
-	const documentSchema = selectDocumentSchema(collection, params);
+	const parseDocument = createDocumentParser(collection, params);
 
 	return (hit) => {
-		const document = v.safeParse(documentSchema, hit.document);
+		const document = parseDocument(hit.document);
 
 		if (!document.success) {
 			if (handleIssues == null) {
@@ -1045,10 +1116,13 @@ function parseResponse(
 		}
 	}
 
+	const perPage = response.request_params.per_page ?? params.perPage ?? defaultPerPage;
 	const result = {
 		found: response.found,
 		outOf: response.out_of,
 		page: response.page,
+		perPage,
+		totalPages: getTotalPages(response.found, perPage),
 		hits: parseHits(response.hits, parseHit),
 		facets,
 		facetStats,
@@ -1124,7 +1198,7 @@ const unionSearchResponseSchema = v.union([
 		found: v.number(),
 		out_of: v.number(),
 		page: v.number(),
-		hits: v.array(v.object({ ...hitSchema.entries, search_index: v.number() })),
+		hits: v.array(v.object({ ...hitEntries, search_index: v.number() })),
 	}),
 ]);
 
@@ -1296,11 +1370,10 @@ export function createTypesenseSearchClient(options: SearchClientOptions): Types
 			throw new TypeError("The group limit must be an integer from 1 to 99.");
 		}
 
-		const parameters = {
-			...getSearchParameters(searchParams),
+		const parameters = getSearchParameters(searchParams, {
 			group_by: groupBy.join(","),
 			...(groupLimit != null ? { group_limit: groupLimit } : undefined),
-		};
+		});
 
 		const response = await sendSearch(name, parameters, searchOptions);
 
@@ -1460,10 +1533,14 @@ export function createTypesenseSearchClient(options: SearchClientOptions): Types
 			),
 		);
 
+		const perPage = params.perPage ?? defaultPerPage;
+
 		return {
 			found: data.found,
 			outOf: data.out_of,
 			page: data.page,
+			perPage,
+			totalPages: getTotalPages(data.found, perPage),
 			hits: data.hits.flatMap((hit) => {
 				const parseHit = parsers[hit.search_index];
 
@@ -1483,10 +1560,13 @@ export function createTypesenseSearchClient(options: SearchClientOptions): Types
 	async function facetedSearch(
 		collection: Collection,
 		name: string,
-		params: Omit<AnySearchParams, "facetBy"> & { facets: Readonly<Record<string, AnyFacet>> },
+		params: Omit<AnySearchParams, "facetBy"> & {
+			facets: Readonly<Record<string, AnyFacet>>;
+			addSelectedValues?: boolean | undefined;
+		},
 		searchOptions?: SearchOptions,
 	): Promise<AnySearchResult> {
-		const { facets, filterBy, facetQuery, ...searchParams } = params;
+		const { addSelectedValues = true, facets, filterBy, facetQuery, ...searchParams } = params;
 
 		const f = getFilterBuilder<AnyFields>();
 		const filter = buildFilter(filterBy as ((f: FilterBuilder<Fields>) => Condition) | undefined);
@@ -1558,6 +1638,10 @@ export function createTypesenseSearchClient(options: SearchClientOptions): Types
 			}
 		}
 
+		if (!addSelectedValues) {
+			return merged;
+		}
+
 		/**
 		 * Selected values that are not in the counts are added after them. Not for the field of the facet query, which leaves
 		 * out values that don't match.
@@ -1567,27 +1651,30 @@ export function createTypesenseSearchClient(options: SearchClientOptions): Types
 				return [];
 			}
 
-			const values = (merged.facets[field] ?? []).map(({ value }) => value);
-			/** Numbers have the same type as the selected ones, so that they compare. */
+			/** Also of the selected values that were added, which may only differ in how they are written too. */
 			const keys = new Set(
-				(facet.selected ?? []).some((value) => typeof value === "number")
-					? values.map((value) => getComparisonKey(Number(value)))
-					: values.map((value) => getComparisonKey(value)),
+				(merged.facets[field] ?? []).map(({ value }) => getComparisonKey(collection, field, value)),
 			);
 			const isComplete = merged.facetHasMore[field] !== true;
 
-			return [...new Set(facet.selected)]
-				.filter((value) => !values.includes(String(value)))
-				.map((value) => {
-					const condition = getFacetCondition(f, field, { mode: "and", selected: [value] });
-					/** All values were returned, so no document has another one, unless it only differs in how it is written. */
-					const isKnownEmpty =
-						condition === matchNothing || (isComplete && !keys.has(getComparisonKey(value)));
-					const facetCount: FacetCount = { value: String(value), count: 0 };
-					merged.facets[field] = [...(merged.facets[field] ?? []), facetCount];
+			return (facet.selected ?? []).flatMap((value) => {
+				const key = getComparisonKey(collection, field, value);
 
-					return { field, condition, facetCount, isKnownEmpty };
-				});
+				/** Its documents are already counted by the other value. */
+				if (keys.has(key)) {
+					return [];
+				}
+
+				keys.add(key);
+
+				const condition = getFacetCondition(f, field, { mode: "and", selected: [value] });
+				/** All values were returned, so no document has another one. */
+				const isKnownEmpty = condition === matchNothing || isComplete;
+				const facetCount: FacetCount = { value: String(value), count: 0 };
+				merged.facets[field] = [...(merged.facets[field] ?? []), facetCount];
+
+				return [{ field, condition, facetCount, isKnownEmpty }];
+			});
 		});
 		/** Typesense left these out, so they are counted by their own searches, only when there are any. */
 		const uncounted = missing.filter(({ isKnownEmpty }) => !isKnownEmpty);

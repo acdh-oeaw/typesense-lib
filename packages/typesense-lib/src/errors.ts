@@ -1,6 +1,6 @@
 import * as v from "valibot";
 
-import { HttpError, ParseError, ValidationError } from "./request/errors.ts";
+import { getBodyMessage, HttpError, ParseError, ValidationError } from "./request/errors.ts";
 
 export class CollectionNotFoundError extends Error {
 	override readonly name = "CollectionNotFoundError";
@@ -32,8 +32,12 @@ export class TypesenseImportError extends Error {
 	}
 }
 
-/** Union searches name the collection, like "`people` collection not found.". */
-const namedCollectionNotFound = /^`[^`]+` collection not found\.$/;
+/**
+ * Union searches name the collection, like "`people` collection not found.", and so does deleting a collection, like "No
+ * collection with name `people` found.".
+ */
+const namedCollectionNotFound =
+	/^(?:`[^`]+` collection not found\.|No collection with name `[^`]+` found\.)$/;
 
 /** Typesense also responds with 404 when a field does not exist, which is a bug, so the message tells them apart. */
 export function isCollectionNotFound(status: number, message: string): boolean {
@@ -42,32 +46,13 @@ export function isCollectionNotFound(status: number, message: string): boolean {
 	);
 }
 
-export function getErrorMessage(error: HttpError): string {
-	try {
-		const body = JSON.parse(error.body) as unknown;
-
-		if (
-			typeof body === "object" &&
-			body != null &&
-			"message" in body &&
-			typeof body.message === "string"
-		) {
-			return body.message;
-		}
-	} catch {
-		/** Not a response of Typesense, like from a proxy in front of it. */
-	}
-
-	return error.body;
-}
-
 /** Maps the errors that callers may handle, and rethrows the others, like a 400 for an invalid request, as they are. */
 export async function mapErrors<T>(promise: Promise<T>, collection?: string): Promise<T> {
 	try {
 		return await promise;
 	} catch (error) {
 		if (error instanceof HttpError) {
-			const message = getErrorMessage(error);
+			const message = getBodyMessage(error.body) ?? error.body;
 
 			if (collection != null && isCollectionNotFound(error.status, message)) {
 				throw new CollectionNotFoundError(collection, { cause: error });
@@ -154,4 +139,15 @@ export function getId(document: unknown): string | undefined {
 
 export function isNotFound(error: unknown): boolean {
 	return error instanceof HttpError && error.status === 404;
+}
+
+/** For deleting a collection that something else may have deleted already. */
+export async function ignoreCollectionNotFound(promise: Promise<void>): Promise<void> {
+	try {
+		await promise;
+	} catch (error) {
+		if (!(error instanceof CollectionNotFoundError)) {
+			throw error;
+		}
+	}
 }

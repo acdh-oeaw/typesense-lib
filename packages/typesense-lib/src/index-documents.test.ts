@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import * as v from "valibot";
 
 import { type CollectionMetadata, defineCollection } from "./collection.ts";
+import { CollectionNotFoundError } from "./errors.ts";
 import { type IndexDocumentsOptions, indexDocuments } from "./index-documents.ts";
 
 interface FakeServer {
@@ -15,7 +16,7 @@ type FakeClient = IndexDocumentsOptions["client"];
 
 interface FakeOverrides {
 	import?: () => Promise<{ count: number }>;
-	delete?: () => Promise<void>;
+	delete?: (name: string) => Promise<void>;
 	upsertAlias?: (alias: string, collection: string) => Promise<void>;
 }
 
@@ -168,6 +169,122 @@ describe("indexDocuments", () => {
 		});
 
 		expect(server.metadata.get("app_1")).toMatchObject({ description: "Places" });
+	});
+
+	test("adds the metadata of the run to that of the collection", async () => {
+		const server = createFakeServer();
+
+		await indexDocuments({ ...collection, metadata: { a: 1, revision: "old" } }, documents, {
+			client: createFakeClient(server),
+			metadata: { revision: "new" },
+			now: 1,
+		});
+
+		expect(server.metadata.get("app_1")).toMatchObject({ a: 1, revision: "new" });
+	});
+
+	test("ignores previous collections that something else has deleted", async () => {
+		const server = createFakeServer();
+		await indexDocuments(collection, documents, { client: createFakeClient(server), now: 1 });
+		const client = createFakeClient(server, {
+			delete: (name) => {
+				server.collections.delete(name);
+				return Promise.reject(new CollectionNotFoundError(name, { cause: undefined }));
+			},
+		});
+
+		await indexDocuments(collection, documents, { client, now: 2 });
+
+		expect(server.aliases.get("app")).toBe("app_2");
+	});
+
+	test("keeps the alias when the new collection was deleted without a later run", async () => {
+		const server = createFakeServer(["app_0"], [["app", "app_0"]]);
+		const client = createFakeClient(server, {
+			import: () => {
+				server.collections.delete("app_1");
+				return Promise.resolve({ count: 1 });
+			},
+		});
+
+		const reason: unknown = await indexDocuments(collection, documents, { client, now: 1 }).catch(
+			(error: unknown) => error,
+		);
+
+		expect((reason as Error).message).toContain("app_1");
+		expect(server.aliases.get("app")).toBe("app_0");
+	});
+
+	test("never leaves the alias on a deleted collection when runs overlap", async () => {
+		/** Runs the steps of all runs in a random, but reproducible order. */
+		for (let seed = 1; seed <= 1000; seed++) {
+			let state = seed;
+			const random = () => {
+				state = (state * 48_271) % 2_147_483_647;
+				return state / 2_147_483_647;
+			};
+			const server = createFakeServer();
+			const pending: Array<() => void> = [];
+			const step = () => new Promise<void>((resolve) => pending.push(resolve));
+			const before = async <T>(run: () => Promise<T>): Promise<T> => {
+				await step();
+				return run();
+			};
+			const base = createFakeClient(server);
+			const client: FakeClient = {
+				collections: {
+					create: (...args) => before(() => base.collections.create(...args)),
+					list: () => before(() => base.collections.list()),
+					delete: (name) =>
+						before(() =>
+							server.collections.has(name)
+								? base.collections.delete(name)
+								: Promise.reject(new CollectionNotFoundError(name, { cause: undefined })),
+						),
+				},
+				aliases: {
+					retrieve: (alias) => before(() => base.aliases.retrieve(alias)),
+					upsert: (...args) => before(() => base.aliases.upsert(...args)),
+				},
+				collection: (definition, options) => {
+					return {
+						import: (items) =>
+							before(() =>
+								server.collections.has(options!.name!)
+									? base.collection(definition, options).import(items)
+									: Promise.reject(
+											new CollectionNotFoundError(options!.name!, { cause: undefined }),
+										),
+							),
+					};
+				},
+			};
+
+			let running = 3;
+			const runs = [1, 2, 3].map(async (now) => {
+				await step();
+				await indexDocuments(collection, documents, { client, now }).finally(() => {
+					running--;
+				});
+			});
+			const settled = Promise.allSettled(runs);
+
+			while (running > 0) {
+				pending.splice(Math.floor(random() * pending.length), 1)[0]?.();
+				/** Until the runs wait for their next step. */
+				for (let tick = 0; tick < 20; tick++) {
+					await Promise.resolve();
+				}
+			}
+
+			const results = await settled;
+			expect(results.map(({ status }) => status)).toStrictEqual([
+				"fulfilled",
+				"fulfilled",
+				"fulfilled",
+			]);
+			expect(server.collections.get(server.aliases.get("app")!)).toStrictEqual(documents);
+		}
 	});
 
 	test("only replaces the documents with none when allowed", async () => {

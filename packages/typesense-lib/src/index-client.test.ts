@@ -83,6 +83,59 @@ describe("collections", () => {
 		expect(alias).toBeNull();
 	});
 
+	test("throws a `CollectionNotFoundError` when deleting a missing collection", async () => {
+		const { fetch } = createFakeFetch([
+			json({ message: "No collection with name `missing` found." }, 404),
+		]);
+		const client = createTypesenseIndexClient({ url: "http://typesense", apiKey: "key", fetch });
+
+		await expect(client.collections.delete("missing")).rejects.toBeInstanceOf(
+			CollectionNotFoundError,
+		);
+	});
+
+	test("only creates a collection that does not exist with `ifNotExists`", async () => {
+		const existing = json({ name: "places_1", num_documents: 3, created_at: 0 });
+		const notFound = json({ message: "Not Found" }, 404);
+		const conflict = json({ message: "A collection with name `places_1` already exists." }, 409);
+		const { fetch, calls } = createFakeFetch([existing, notFound, conflict]);
+		const client = createTypesenseIndexClient({ url: "http://typesense", apiKey: "key", fetch });
+
+		await client.collections.create(collection, { ifNotExists: true });
+		await client.collections.create(collection, { ifNotExists: true });
+
+		expect(calls.map(({ method }) => method.toUpperCase())).toStrictEqual(["GET", "GET", "POST"]);
+	});
+
+	test("resets a collection, whether it exists or not, but not that of an alias", async () => {
+		const info = { name: "places_1", num_documents: 3, created_at: 0 };
+		const { fetch, calls } = createFakeFetch([
+			json(info),
+			json({}),
+			json({}),
+			json({ message: "Not Found" }, 404),
+			json({}),
+			json(info),
+		]);
+		const client = createTypesenseIndexClient({ url: "http://typesense", apiKey: "key", fetch });
+
+		await client.collections.reset(collection);
+		await client.collections.reset(collection);
+		const reason: unknown = await client.collections
+			.reset(collection, { name: "places" })
+			.catch((error: unknown) => error);
+
+		expect((reason as Error).message).toContain("alias");
+		expect(calls.map(({ method }) => method.toUpperCase())).toStrictEqual([
+			"GET",
+			"DELETE",
+			"POST",
+			"GET",
+			"POST",
+			"GET",
+		]);
+	});
+
 	test("lists collections with the number of documents", async () => {
 		const { fetch } = createFakeFetch([
 			json([{ name: "places_1", num_documents: 3, created_at: 1_700_000_000 }]),
