@@ -15,5 +15,5 @@ More improvements from migrating the first apps:
 - `additionalParams` throws for params that the client sets itself, rather than ignoring them.
 - Add `perPage` and `totalPages` to the results of searches.
 - The message of `HttpError` includes that of Typesense.
-- Bundlers like Rolldown and Rollup can remove collection definitions that are not used.
+- Rolldown, Rollup and webpack remove collection definitions that are not used, and all bundlers more of the library, which is now built as several files.
 - Document caching, metadata, browser bundles, and clusters with several nodes.

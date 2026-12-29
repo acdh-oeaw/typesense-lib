@@ -903,13 +903,16 @@ function getMatchingParams(
 
 const snippetSchema = v.object({ snippet: v.string(), value: v.optional(v.string()) });
 
-const hitSchema = v.object({
+/** Not read from the schema, because bundlers then cannot remove it when it is not used. */
+const hitEntries = {
 	document: v.unknown(),
 	highlight: v.optional(v.record(v.string(), v.unknown()), {}),
 	/** Only when sorting by distance. */
 	geo_distance_meters: v.optional(v.record(v.string(), v.number()), {}),
 	curated: v.optional(v.boolean(), false),
-});
+};
+
+const hitSchema = v.object(hitEntries);
 
 const defaultPerPage = 10;
 
@@ -1195,7 +1198,7 @@ const unionSearchResponseSchema = v.union([
 		found: v.number(),
 		out_of: v.number(),
 		page: v.number(),
-		hits: v.array(v.object({ ...hitSchema.entries, search_index: v.number() })),
+		hits: v.array(v.object({ ...hitEntries, search_index: v.number() })),
 	}),
 ]);
 
