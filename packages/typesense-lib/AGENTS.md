@@ -23,6 +23,8 @@ import {
 	defineCollection,
 	defineSearch,
 	type DocumentInputOf,
+	type FacetsOf,
+	getFacetFilter,
 	indexDocuments,
 } from "@acdh-oeaw/typesense-lib";
 import * as v from "valibot";
@@ -86,8 +88,8 @@ const titles = result.hits.map(({ document, highlights }) => {
 
 ## Facets
 
-`facetedSearch()` filters by the selected values, and counts the values of each facet. Values of user input must be checked
-first:
+`facetedSearch()` filters by the selected values, and counts the values of each facet. For a picklist, check values of user
+input first:
 
 ```ts
 const kindSchema = letters.documentSchema.entries.kind;
@@ -107,6 +109,30 @@ const { facets } = await client.collection(letters).facetedSearch({
 ```
 
 `result.facetHasMore` tells whether a facet has more values than `maxFacetValues`, which is 10 by default.
+
+## All results
+
+`searchAll()` returns the hits of all pages, like for a download, and `getFacetFilter()` the filter of `facetedSearch()`
+for the selected values:
+
+```ts
+const selection = {
+	kind: { mode: "or", selected: kinds },
+	year: { ranges: { old: { lt: 1900 }, new: { gte: 1900 } }, selected: ["new"] },
+} as const satisfies FacetsOf<(typeof letters)["fields"]>;
+
+for await (const { document } of client.collection(letters).searchAll({
+	q: "*",
+	queryBy: ["title"],
+	filterBy: (f) => f.and(f.eq("persons.name", "Anna"), getFacetFilter(letters, selection)),
+	includeFields: ["title"],
+})) {
+	write(document);
+}
+```
+
+Without a query, `export({ filterBy, includeFields })` of the index client reads them in one request. It only needs a key
+with the action `documents:export`.
 
 ## Several searches in one request
 
@@ -169,24 +195,40 @@ Definitions:
 - Each field in an array of objects is indexed as its own array, so a filter by `persons.name` and `persons.role` also matches
   when the values are of different persons.
 
+- Results only have the fields of the document schema. `v.object()` silently removes other fields of stored documents, so add
+  every field that the app needs, also those that are not indexed.
+- Filters and selected facet values of a `v.picklist()` only accept its options. To accept any string, like from a URL, and
+  still validate documents, use `v.pipe(v.string(), v.picklist([...]))`. Unknown values then match nothing. Facet values
+  and documents to index are then typed as `string` too.
+
 Indexing:
 
 - Documents are sent as the input of the schema, and results contain its output, like a `Date` for a transformed string.
 - Runs of `indexDocuments()` for the same alias must not overlap.
 - `indexDocuments()` throws without documents, unless `allowEmpty` is set, and for a collection with the name of the alias.
 - When the document schema changes, index before deploying the app, because searches throw a `ValidationError` for a
-  document that doesn't match it.
+  document that doesn't match it. With `onInvalidDocument`, an option of the client and of each search, they leave out and
+  report such documents instead.
+- `indexDocuments()` only deletes collections that it created. When the alias already points to another one, pass
+  `deletePreviousCollection: true`.
+- For a collection that something else indexes, `indexClient.collections.verify(letters)` lists the fields that differ from
+  the definition.
 
 Searching:
 
 - `f.in()` and similar functions throw for an empty list. Leave out the condition, like `names.length > 0 && f.in(...)`.
 - `f.eq()` matches the whole value, and `f.match()` words in it. Both ignore case. `f.notEq()` also matches documents
   without the field.
-- Values with a backtick throw a `FilterValueError`, so handle it when filtering by user input.
-- Limit the number of selected facet values from a URL. Each one outside the most frequent values takes another search.
+- In filters, values with a backtick throw a `FilterValueError`, so handle it when filtering by user input. Selected facet
+  values and `getDocument()` don't throw. Never try to escape a backtick with a backslash, which Typesense doesn't support.
+- Limit the number of selected facet values from a URL. When a facet has more values than `maxFacetValues`, each selected
+  one outside the most frequent takes another search.
 - `highlightFields` must be in `queryBy`. Highlights are segments of text, not HTML, so render them without
   `innerHTML`.
-- `perPage` is at most 250. To read all documents, use `export()` of the index client.
+- `perPage` is at most 250. For all results, use `searchAll()`, or `export()` of the index client.
+- `timeout` includes retries, so a request that hangs is only retried with an `attemptTimeout`. Both, and `retries`, are
+  options of the client and of each search.
+- Searches in a browser send a CORS preflight request, which a proxy in front of Typesense must allow.
 - The types of facet values and group keys come from the schema, but only documents are validated.
 - `includeFields` and `excludeFields` only accept top-level fields, and not both. They skip checks of the whole document
   schema, and throw when it transforms the whole document.
@@ -205,15 +247,15 @@ Errors:
 
 Don't look for these in the package, or invent options for them.
 
-| Not supported                                                 | Instead                                                                                                                     |
-| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Joins (`reference` fields)                                    | Copy what results show of related records into each document, or search the related collection by ID                        |
-| Semantic and hybrid search                                    | Send `vector_query` with `additionalParams`. The distance of hits is not returned, and `queryBy` only accepts string fields |
-| Presets and stopwords                                         | Create them with the HTTP API, and send `preset` or `stopwords` with `additionalParams`                                     |
-| Curation sets                                                 | `pinnedHits` and `hiddenHits` of each search                                                                                |
-| Partial updates of documents                                  | `upsert()` the whole document                                                                                               |
-| Changing the fields of a collection                           | Index again with `indexDocuments()`                                                                                         |
-| Generating scoped search keys                                 | Create a key for each collection with the admin client. Searches accept scoped keys that are generated elsewhere            |
-| Analytics, conversations, natural language and image search   | The HTTP API                                                                                                                |
-| Fields with `v.intersect()`, `v.lazy()` or `v.record()`       | An object schema with the fields. Types may accept the others, but `defineCollection()` throws                              |
-| Values of different types in a field, like `string \| number` | A field for each type                                                                                                       |
+| Not supported                                                 | Instead                                                                                                                                          |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Joins (`reference` fields)                                    | Copy what results show of related records into each document, or search the related collection by ID. `f.raw()` filters by an existing reference |
+| Semantic and hybrid search                                    | Send `vector_query` with `additionalParams`. The distance of hits is not returned, and `queryBy` only accepts string fields                      |
+| Presets and stopwords                                         | Create them with the HTTP API, and send `preset` or `stopwords` with `additionalParams`                                                          |
+| Curation sets                                                 | `pinnedHits` and `hiddenHits` of each search                                                                                                     |
+| Partial updates of documents                                  | `upsert()` the whole document                                                                                                                    |
+| Changing the fields of a collection                           | Index again with `indexDocuments()`                                                                                                              |
+| Generating scoped search keys                                 | Create a key for each collection with the admin client. Searches accept scoped keys that are generated elsewhere                                 |
+| Analytics, conversations, natural language and image search   | The HTTP API                                                                                                                                     |
+| Fields with `v.intersect()`, `v.lazy()` or `v.record()`       | An object schema with the fields. Types may accept the others, but `defineCollection()` throws                                                   |
+| Values of different types in a field, like `string \| number` | A field for each type                                                                                                                            |

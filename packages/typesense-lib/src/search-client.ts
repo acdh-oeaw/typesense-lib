@@ -26,8 +26,11 @@ import {
 } from "./collection.ts";
 import {
 	CollectionNotFoundError,
+	createIssuesHandler,
+	type HandleIssues,
 	isCollectionNotFound,
 	mapErrors,
+	type OnInvalidDocument,
 	parseResponseWith,
 } from "./errors.ts";
 import {
@@ -45,6 +48,7 @@ import {
 	type FacetsOf,
 	type FacetStats,
 	formatFacetBy,
+	getComparisonKey,
 	getFacetBy,
 	getFacetCondition,
 	isDisjunctive,
@@ -55,6 +59,7 @@ import {
 	type Filter,
 	type FilterBuilder,
 	getFilterBuilder,
+	matchNothing,
 } from "./filter.ts";
 import {
 	highlightEndTag,
@@ -306,7 +311,8 @@ interface AnySearchRequest {
 	params: AnySearchParams;
 }
 
-type DefinedSearchRequest = AnySearchRequest & SearchRequestBrand;
+/** Any search of `defineSearch()`, like for the type parameter of a helper around `multiSearch()`. */
+export type DefinedSearchRequest = AnySearchRequest & SearchRequestBrand;
 
 interface AnySearchResult extends Omit<SearchResult<Collection, string, string>, "facetStats"> {
 	facetStats: Record<string, FacetStats>;
@@ -347,7 +353,8 @@ export function defineSearch<
 	> as unknown as SearchRequest<TCollection, TFacet, THighlight, TQuery, TSort, TExclude, TInclude>;
 }
 
-type ResultOf<TRequest> =
+/** The result of a search of `defineSearch()`. */
+export type ResultOf<TRequest> =
 	TRequest extends SearchRequest<
 		infer TCollection,
 		infer TFacet,
@@ -410,6 +417,19 @@ export interface FacetedSearchParams<
 		FacetQuery<NoInfer<keyof TFacets & string> & StringField<FieldsOf<TCollection>>> | undefined;
 }
 
+/** A search without pages and facets. */
+export type SearchAllParams<
+	TCollection extends Collection,
+	THighlight extends QueryField<FieldsOf<TCollection>>,
+	TQuery extends QueryBy<FieldsOf<TCollection>>,
+	TSort extends SortBy<FieldsOf<TCollection>>,
+	TExclude extends TopLevelField<TCollection>,
+	TInclude extends IncludeField<TCollection>,
+> = Omit<
+	SearchParams<TCollection, never, THighlight, TQuery, TSort, TExclude, TInclude>,
+	"facetBy" | "facetQuery" | "maxFacetValues" | "page" | "perPage"
+>;
+
 type FieldValue<TField> =
 	TField extends Field<`${string}[]` & FieldType>
 		? Array<ValueOfField<TField>>
@@ -465,15 +485,37 @@ export interface GroupedSearchResult<
 }
 
 /** Options of the request, rather than of the search. */
-export interface SearchOptions {
+export interface SearchOptions extends SearchDefaults {
 	/** Aborts the request, like a search that a newer one replaces, which throws an `AbortError`. */
 	signal?: AbortSignal | undefined;
+}
+
+/** Options that the client has for all searches, and each search can replace. */
+export interface SearchDefaults {
 	/**
 	 * Milliseconds, including retries, or `false` for no limit. The default is 10 seconds. A faceted search can send
 	 * further requests, for selected values outside the most frequent ones, with their own timeout.
 	 */
 	timeout?: number | false | undefined;
+	/**
+	 * Milliseconds for each attempt, after which it is retried within the `timeout`. There is none by default, so that a
+	 * request that hangs uses up the `timeout`, and is not retried.
+	 */
+	attemptTimeout?: number | undefined;
+	/**
+	 * Retries after network errors, an `attemptTimeout`, and HTTP 408, 429 and 5xx, within the `timeout`. The default is 2,
+	 * and 0 turns them off, like for suggestions while typing.
+	 */
+	retries?: number | undefined;
+	/**
+	 * Leaves out hits whose document doesn't match the document schema, and calls this function for each, rather than
+	 * throwing a `ValidationError` for the whole search, like for a collection that something else indexes. A page then has
+	 * fewer hits, but `found` still counts them. Not for `getDocument()`, which always throws.
+	 */
+	onInvalidDocument?: OnInvalidDocument | undefined;
 }
+
+export interface SearchClientOptions extends ClientOptions, SearchDefaults {}
 
 /** What a search responded with, and the request, for errors when parsing it. */
 interface SearchResponse {
@@ -570,10 +612,31 @@ export interface CollectionSearch<TCollection extends Collection> {
 		>
 	>;
 	/**
-	 * The document with the ID, or `null`. A search, rather than a retrieval, so that the search API key is enough, and
-	 * the filters that a scoped key embeds apply.
+	 * The hits of all pages, like to download the results of a search. Requests each page when the iteration needs it, with
+	 * 250 hits, so that they don't need to fit into memory, and throws errors while iterating. `Array.fromAsync()` returns
+	 * them as an array. The `timeout` applies to each page. When documents change meanwhile, hits can be missing or repeated.
 	 */
-	getDocument: (id: string, options?: SearchOptions) => Promise<DocumentOf<TCollection> | null>;
+	searchAll: <
+		const TQuery extends QueryBy<FieldsOf<TCollection>>,
+		const THighlight extends NoInfer<QueryKey<TQuery>> & QueryField<FieldsOf<TCollection>> = never,
+		const TSort extends SortBy<FieldsOf<TCollection>> = never,
+		const TExclude extends TopLevelField<TCollection> = never,
+		const TInclude extends IncludeField<TCollection> = never,
+	>(
+		params: SearchAllParams<TCollection, THighlight, TQuery, TSort, TExclude, TInclude> &
+			CheckedSelection<TExclude, TInclude>,
+		options?: SearchOptions,
+	) => AsyncIterable<
+		SearchHit<TCollection, THighlight, DistanceField<TSort>, FieldSelection<TExclude, TInclude>>
+	>;
+	/**
+	 * The document with the ID, or `null`, also for an ID with a backtick, which Typesense cannot filter by. A search,
+	 * rather than a retrieval, so that the search API key is enough, and the filters that a scoped key embeds apply.
+	 */
+	getDocument: (
+		id: string,
+		options?: Omit<SearchOptions, "onInvalidDocument">,
+	) => Promise<DocumentOf<TCollection> | null>;
 }
 
 /**
@@ -586,7 +649,10 @@ export interface TypesenseSearchClient {
 		collection: TCollection,
 		options?: CollectionNameOptions,
 	) => CollectionSearch<TCollection>;
-	/** Several searches of `defineSearch()` in one request, like the results and the facet counts without a filter. */
+	/**
+	 * Several searches of `defineSearch()` in one request, like the results and the facet counts without a filter. Without
+	 * searches, it returns an empty list, and sends no request.
+	 */
 	multiSearch: <const TRequests extends ReadonlyArray<DefinedSearchRequest>>(
 		requests: TRequests,
 		options?: SearchOptions,
@@ -879,16 +945,32 @@ function parseHighlights(value: unknown, tree: PathTree | HighlightKind): unknow
 	return highlights;
 }
 
+/** Returns `null` for a hit with an invalid document that was handled. */
+type HitParser = (hit: v.InferOutput<typeof hitSchema>) => AnySearchResult["hits"][number] | null;
+
 function createHitParser(
 	collection: Collection,
 	params: AnySearchParams,
-): (hit: v.InferOutput<typeof hitSchema>) => AnySearchResult["hits"][number] {
+	handleIssues?: HandleIssues,
+): HitParser {
 	const highlightTree = getPathTree(params.highlightFields);
 	const documentSchema = selectDocumentSchema(collection, params);
 
 	return (hit) => {
+		const document = v.safeParse(documentSchema, hit.document);
+
+		if (!document.success) {
+			if (handleIssues == null) {
+				throw new v.ValiError(document.issues);
+			}
+
+			handleIssues(hit.document, document.issues);
+
+			return null;
+		}
+
 		return {
-			document: v.parse(documentSchema, hit.document) as DocumentOf<Collection>,
+			document: document.output as DocumentOf<Collection>,
 			/** `Highlights` types them for callers, from the paths. */
 			highlights: parseHighlights(
 				hit.highlight,
@@ -900,17 +982,25 @@ function createHitParser(
 	};
 }
 
+function parseHits(
+	hits: ReadonlyArray<v.InferOutput<typeof hitSchema>>,
+	parseHit: HitParser,
+): AnySearchResult["hits"] {
+	return hits.map(parseHit).filter((hit) => hit != null);
+}
+
 function parseResponse(
 	collection: Collection,
 	params: AnySearchParams,
 	data: unknown,
+	handleIssues?: HandleIssues,
 ): {
 	response: v.InferOutput<typeof responseSchema>;
-	parseHit: (hit: v.InferOutput<typeof hitSchema>) => AnySearchResult["hits"][number];
+	parseHit: HitParser;
 	result: AnySearchResult;
 } {
 	const response = v.parse(responseSchema, data);
-	const parseHit = createHitParser(collection, params);
+	const parseHit = createHitParser(collection, params, handleIssues);
 
 	const maxFacetValues = params.maxFacetValues ?? defaultMaxFacetValues;
 	const ranges = new Map<string, FacetRanges>();
@@ -959,7 +1049,7 @@ function parseResponse(
 		found: response.found,
 		outOf: response.out_of,
 		page: response.page,
-		hits: response.hits.map(parseHit),
+		hits: parseHits(response.hits, parseHit),
 		facets,
 		facetStats,
 		facetHasMore,
@@ -972,23 +1062,25 @@ export function parseSearchResponse(
 	collection: Collection,
 	params: AnySearchParams,
 	data: unknown,
+	handleIssues?: HandleIssues,
 ): AnySearchResult {
-	return parseResponse(collection, params, data).result;
+	return parseResponse(collection, params, data, handleIssues).result;
 }
 
 export function parseGroupedSearchResponse(
 	collection: Collection,
 	params: AnySearchParams,
 	data: unknown,
+	handleIssues?: HandleIssues,
 ): AnyGroupedSearchResult {
-	const { response, parseHit, result } = parseResponse(collection, params, data);
+	const { response, parseHit, result } = parseResponse(collection, params, data, handleIssues);
 	const { hits: _hits, ...rest } = result;
 
 	return {
 		...rest,
 		foundDocuments: response.found_docs ?? 0,
 		groups: response.grouped_hits.map((group) => {
-			return { key: group.group_key, found: group.found, hits: group.hits.map(parseHit) };
+			return { key: group.group_key, found: group.found, hits: parseHits(group.hits, parseHit) };
 		}),
 	};
 }
@@ -997,7 +1089,10 @@ export function parseGroupedSearchResponse(
 const maxQueryLength = 4000;
 
 /** Searches only read, also those that are sent with `post`. */
-const retries = 2;
+const defaultRetries = 2;
+
+/** The most that Typesense returns. */
+const maxPerPage = 250;
 
 /** Typesense rejects more searches in one request, unless its `limit_multi_searches` is higher. */
 const maxMultiSearches = 50;
@@ -1093,11 +1188,35 @@ function assertUnionSearches(requests: ReadonlyArray<AnySearchRequest>): void {
 }
 
 /** @see {@link https://typesense.org/docs/latest/api/search.html} */
-export function createTypesenseSearchClient(options: ClientOptions): TypesenseSearchClient {
+export function createTypesenseSearchClient(options: SearchClientOptions): TypesenseSearchClient {
 	const { apiKey, fetch } = options;
 
 	const endpoint = createEndpoint(options.url);
 	const headers = createHeaders(apiKey);
+
+	/** The options of the search, or those of the client. */
+	function getRequestOptions(searchOptions: SearchOptions) {
+		return {
+			fetch,
+			headers,
+			signal: searchOptions.signal,
+			timeout: searchOptions.timeout ?? options.timeout,
+			attemptTimeout: searchOptions.attemptTimeout ?? options.attemptTimeout,
+			retries: searchOptions.retries ?? options.retries ?? defaultRetries,
+		};
+	}
+
+	function getIssuesHandler(
+		name: string,
+		response: { method: string; url: URL },
+		searchOptions: SearchOptions,
+	): HandleIssues | undefined {
+		return createIssuesHandler(
+			name,
+			response,
+			searchOptions.onInvalidDocument ?? options.onInvalidDocument,
+		);
+	}
 
 	/** Sends a search that is too long for a URL, like with a filter by many IDs, in the body of a multi search. */
 	async function sendSearch(
@@ -1109,7 +1228,7 @@ export function createTypesenseSearchClient(options: ClientOptions): TypesenseSe
 
 		if (url.search.length <= maxQueryLength) {
 			const { data } = await mapErrors(
-				request(url, { fetch, headers, responseType: "json", retries, ...searchOptions }),
+				request(url, { ...getRequestOptions(searchOptions), responseType: "json" }),
 				name,
 			);
 
@@ -1126,15 +1245,12 @@ export function createTypesenseSearchClient(options: ClientOptions): TypesenseSe
 	): Promise<SearchResponse> {
 		const url = endpoint("/multi_search");
 		const { data } = await request(url, {
+			...getRequestOptions(searchOptions),
 			method: "post",
-			fetch,
-			headers,
 			json: { searches: [{ collection: name, ...parameters }] },
 			responseType: "json",
 			schema: multiSearchResponseSchema,
 			isSafe: true,
-			retries,
-			...searchOptions,
 		});
 		const [result] = data.results;
 
@@ -1155,7 +1271,12 @@ export function createTypesenseSearchClient(options: ClientOptions): TypesenseSe
 		const response = await sendSearch(name, getSearchParameters(params), searchOptions);
 
 		return parseResponseWith(response, () =>
-			parseSearchResponse(collection, params, response.data),
+			parseSearchResponse(
+				collection,
+				params,
+				response.data,
+				getIssuesHandler(name, response, searchOptions),
+			),
 		);
 	}
 
@@ -1184,7 +1305,12 @@ export function createTypesenseSearchClient(options: ClientOptions): TypesenseSe
 		const response = await sendSearch(name, parameters, searchOptions);
 
 		return parseResponseWith(response, () =>
-			parseGroupedSearchResponse(collection, searchParams, response.data),
+			parseGroupedSearchResponse(
+				collection,
+				searchParams,
+				response.data,
+				getIssuesHandler(name, response, searchOptions),
+			),
 		);
 	}
 
@@ -1192,32 +1318,64 @@ export function createTypesenseSearchClient(options: ClientOptions): TypesenseSe
 		collection: Collection,
 		name: string,
 		id: string,
-		searchOptions?: SearchOptions,
+		searchOptions: SearchOptions = {},
 	): Promise<DocumentOf<Collection> | null> {
-		const result = await search(
-			collection,
-			name,
-			{
-				q: "*",
-				queryBy: [],
-				filterBy: () => getFilterBuilder<AnyFields>().eq("id", id),
-				perPage: 1,
-			},
-			searchOptions,
+		/** Typesense cannot filter by these, and IDs often come from a URL. */
+		if (id.includes("`") || id.trim() === "") {
+			return null;
+		}
+
+		const params: AnySearchParams = {
+			q: "*",
+			queryBy: [],
+			filterBy: () => getFilterBuilder<AnyFields>().eq("id", id),
+			perPage: 1,
+		};
+		const response = await sendSearch(name, getSearchParameters(params), searchOptions);
+		/** Without `onInvalidDocument`, because `null` would mean that the document does not exist. */
+		const result = parseResponseWith(response, () =>
+			parseSearchResponse(collection, params, response.data),
 		);
 
 		return result.hits[0]?.document ?? null;
+	}
+
+	async function* searchAll(
+		collection: Collection,
+		name: string,
+		params: Omit<AnySearchParams, "page" | "perPage">,
+		searchOptions?: SearchOptions,
+	): AsyncGenerator<AnySearchResult["hits"][number], void, undefined> {
+		for (let page = 1; ; page++) {
+			const { found, hits } = await search(
+				collection,
+				name,
+				{ ...params, page, perPage: maxPerPage },
+				searchOptions,
+			);
+
+			yield* hits;
+
+			/** Not by the number of hits, which leaves out invalid documents. */
+			if (page * maxPerPage >= found) {
+				return;
+			}
+		}
 	}
 
 	async function multiSearch(
 		requests: ReadonlyArray<AnySearchRequest>,
 		searchOptions: SearchOptions = {},
 	): Promise<Array<AnySearchResult>> {
+		/** Typesense rejects a request without searches. */
+		if (requests.length === 0) {
+			return [];
+		}
+
 		const url = endpoint("/multi_search");
 		const { data } = await request(url, {
+			...getRequestOptions(searchOptions),
 			method: "post",
-			fetch,
-			headers,
 			json: {
 				searches: requests.map(({ name, params }) => {
 					return { collection: name, ...getSearchParameters(params) };
@@ -1226,8 +1384,6 @@ export function createTypesenseSearchClient(options: ClientOptions): TypesenseSe
 			responseType: "json",
 			schema: multiSearchResponseSchema,
 			isSafe: true,
-			retries,
-			...searchOptions,
 		});
 
 		/** Responds with 200, and an error for each search that failed. */
@@ -1243,7 +1399,12 @@ export function createTypesenseSearchClient(options: ClientOptions): TypesenseSe
 			}
 
 			return parseResponseWith({ method: "POST", url }, () =>
-				parseSearchResponse(collection, params, result),
+				parseSearchResponse(
+					collection,
+					params,
+					result,
+					getIssuesHandler(name, { method: "POST", url }, searchOptions),
+				),
 			);
 		});
 	}
@@ -1263,9 +1424,8 @@ export function createTypesenseSearchClient(options: ClientOptions): TypesenseSe
 
 		const url = endpoint("/multi_search", parameters);
 		const { data } = await request(url, {
+			...getRequestOptions(searchOptions),
 			method: "post",
-			fetch,
-			headers,
 			json: {
 				union: true,
 				searches: requests.map(({ name, params: searchParams }) => {
@@ -1275,8 +1435,6 @@ export function createTypesenseSearchClient(options: ClientOptions): TypesenseSe
 			responseType: "json",
 			schema: unionSearchResponseSchema,
 			isSafe: true,
-			retries,
-			...searchOptions,
 		});
 
 		/** Responds with 200, and an error for the union. */
@@ -1294,15 +1452,19 @@ export function createTypesenseSearchClient(options: ClientOptions): TypesenseSe
 			throw createSearchError(url, "The union search", data);
 		}
 
-		const parsers = requests.map(({ collection, params: searchParams }) =>
-			createHitParser(collection, searchParams),
+		const parsers = requests.map(({ collection, name, params: searchParams }) =>
+			createHitParser(
+				collection,
+				searchParams,
+				getIssuesHandler(name, { method: "POST", url }, searchOptions),
+			),
 		);
 
 		return {
 			found: data.found,
 			outOf: data.out_of,
 			page: data.page,
-			hits: data.hits.map((hit) => {
+			hits: data.hits.flatMap((hit) => {
 				const parseHit = parsers[hit.search_index];
 
 				if (parseHit == null) {
@@ -1311,10 +1473,9 @@ export function createTypesenseSearchClient(options: ClientOptions): TypesenseSe
 					);
 				}
 
-				return Object.assign(
-					parseResponseWith({ method: "POST", url }, () => parseHit(hit)),
-					{ searchIndex: hit.search_index },
-				);
+				const parsed = parseResponseWith({ method: "POST", url }, () => parseHit(hit));
+
+				return parsed != null ? [{ ...parsed, searchIndex: hit.search_index }] : [];
 			}),
 		};
 	}
@@ -1398,31 +1559,50 @@ export function createTypesenseSearchClient(options: ClientOptions): TypesenseSe
 		}
 
 		/**
-		 * Selected values outside the most frequent values, which Typesense leaves out, are counted by their own searches,
-		 * only when there are any. Not for the field of the facet query, which leaves out values that don't match.
+		 * Selected values that are not in the counts are added after them. Not for the field of the facet query, which leaves
+		 * out values that don't match.
 		 */
 		const missing = disjunctive.flatMap(([field, facet]) => {
-			const values = new Set(merged.facets[field]?.map(({ value }) => value));
+			if (facet.ranges != null || field === facetQuery?.field) {
+				return [];
+			}
 
-			return facet.ranges != null || field === facetQuery?.field
-				? []
-				: [...new Set(facet.selected)]
-						.filter((value) => !values.has(String(value)))
-						.map((value) => [field, value] as const);
+			const values = (merged.facets[field] ?? []).map(({ value }) => value);
+			/** Numbers have the same type as the selected ones, so that they compare. */
+			const keys = new Set(
+				(facet.selected ?? []).some((value) => typeof value === "number")
+					? values.map((value) => getComparisonKey(Number(value)))
+					: values.map((value) => getComparisonKey(value)),
+			);
+			const isComplete = merged.facetHasMore[field] !== true;
+
+			return [...new Set(facet.selected)]
+				.filter((value) => !values.includes(String(value)))
+				.map((value) => {
+					const condition = getFacetCondition(f, field, { mode: "and", selected: [value] });
+					/** All values were returned, so no document has another one, unless it only differs in how it is written. */
+					const isKnownEmpty =
+						condition === matchNothing || (isComplete && !keys.has(getComparisonKey(value)));
+					const facetCount: FacetCount = { value: String(value), count: 0 };
+					merged.facets[field] = [...(merged.facets[field] ?? []), facetCount];
+
+					return { field, condition, facetCount, isKnownEmpty };
+				});
 		});
+		/** Typesense left these out, so they are counted by their own searches, only when there are any. */
+		const uncounted = missing.filter(({ isKnownEmpty }) => !isKnownEmpty);
 
 		/** One batch after the other, so that a long selection, like from a URL, doesn't flood Typesense. */
-		for (let start = 0; start < missing.length; start += maxMultiSearches) {
-			const missingBatch = missing.slice(start, start + maxMultiSearches);
+		for (let start = 0; start < uncounted.length; start += maxMultiSearches) {
+			const uncountedBatch = uncounted.slice(start, start + maxMultiSearches);
 			const counts = await multiSearch(
-				missingBatch.map(([field, value]): AnySearchRequest => {
+				uncountedBatch.map(({ field, condition }): AnySearchRequest => {
 					return {
 						collection,
 						name,
 						params: {
 							...getMatchingParams(searchParams),
-							/** Typesense compares the value with those of the field, which the types of the facet check. */
-							filterBy: () => f.and(getFilter(field), f.eq(field, value as string)),
+							filterBy: () => f.and(getFilter(field), condition),
 							perPage: 0,
 						},
 					};
@@ -1430,11 +1610,8 @@ export function createTypesenseSearchClient(options: ClientOptions): TypesenseSe
 				searchOptions,
 			);
 
-			for (const [index, [field, value]] of missingBatch.entries()) {
-				merged.facets[field] = [
-					...(merged.facets[field] ?? []),
-					{ value: String(value), count: counts[index]!.found },
-				];
+			for (const [index, { facetCount }] of uncountedBatch.entries()) {
+				facetCount.count = counts[index]!.found;
 			}
 		}
 
@@ -1451,6 +1628,7 @@ export function createTypesenseSearchClient(options: ClientOptions): TypesenseSe
 				search: search.bind(null, collection, name),
 				groupedSearch: groupedSearch.bind(null, collection, name),
 				facetedSearch: facetedSearch.bind(null, collection, name),
+				searchAll: searchAll.bind(null, collection, name),
 				getDocument: getDocument.bind(null, collection, name),
 			} as unknown as CollectionSearch<TCollection>;
 		},

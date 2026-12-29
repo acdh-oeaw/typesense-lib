@@ -46,12 +46,16 @@ const result = await client.collection(lettersCollection).search({
 });
 ```
 
+Results only contain the fields of the document schema: `v.object()` removes others that are stored, without an error, so
+add all fields that an app needs, like when it offers documents as a download.
+
 ## Clients
 
 Each client needs the permissions of one kind of API key:
 
 - `createTypesenseSearchClient()` searches
-- `createTypesenseIndexClient()` manages collections, aliases and documents
+- `createTypesenseIndexClient()` manages collections, aliases and documents. To only export documents, like in an app that
+  never indexes, a key with the action `documents:export` is enough
 - `createTypesenseAdminClient()` manages API keys and synonym sets, so only use it in scripts
 
 ```ts
@@ -75,10 +79,15 @@ await indexDocuments(lettersCollection, letters, {
 });
 ```
 
+When the alias already points to a collection that something else created, like a previous indexing script, that
+collection is kept, unless `deletePreviousCollection` is set. The first run then deletes it after switching the alias, and
+the index key also needs the action `aliases:get`, and access to that collection.
+
 Options of a field that the client does not support yet go in `additionalOptions`, like `{ num_dim: 256 }` for a vector.
 
 `client.collection(lettersCollection).export()` of the index client reads documents as they are iterated with
-`for await`, so that they don't need to fit into memory. `Array.fromAsync()` returns them as an array.
+`for await`, so that they don't need to fit into memory. `Array.fromAsync()` returns them as an array. It accepts a
+`filterBy` like searches.
 
 The index API key needs the actions `collections:list`, `collections:create`, `collections:delete`, `documents:import`,
 `documents:create` and `aliases:upsert`, for the collections `letters(_[0-9]+)?`. Typesense does not limit aliases to
@@ -86,6 +95,36 @@ collections, so an index key can switch any alias on the server. Keep it as safe
 
 An app and its collection usually change at different times, so add fields and index before deploying code that uses them,
 and remove fields after deploying code that no longer does.
+
+### Collections that are indexed elsewhere
+
+A definition can also describe a collection that something else indexes, only to search it. Two things help when they may
+not match:
+
+- `collections.verify()` of the index client returns the fields that differ on the server, like a facet that is not one
+  there, for a check in CI. It needs the action `collections:get`:
+
+  ```ts
+  const differences = await indexClient.collections.verify(lettersCollection);
+  // [{ field: "year", option: "facet", expected: true, actual: false }]
+  ```
+
+- `onInvalidDocument`, an option of the search client, of each search, and of `export()`, leaves out documents that don't
+  match the document schema, and reports them, rather than throwing a `ValidationError` for all results. `found` still
+  counts them. `getDocument()` always throws:
+
+  ```ts
+  const client = createTypesenseSearchClient({
+  	url,
+  	apiKey,
+  	onInvalidDocument: ({ collection, id, error }) => {
+  		console.error(`Invalid document ${id} in ${collection}`, error.issues);
+  	},
+  });
+  ```
+
+  It also helps when an app and its collection change at different times, like a preview deployment that shares the
+  collection of production.
 
 ## Searching
 
@@ -117,6 +156,23 @@ more" link. Range facets return all their ranges, in their order. `facetedSearch
 the most frequent ones, after the others. `facetQuery` filters the values of a string facet by what users type, like
 a search box for a facet with many values, and counts them like the facet.
 
+`searchAll()` returns the hits of all pages, like to download the results of a search, and requests each page when the
+iteration needs it. `getFacetFilter()` returns the filter of `facetedSearch()` for the same facets:
+
+```ts
+const facets = {
+	year: { ranges: { old: { lt: 1900 }, new: { gte: 1900 } }, selected: ["new"] },
+} as const satisfies FacetsOf<typeof lettersCollection.fields>;
+
+for await (const { document } of client.collection(lettersCollection).searchAll({
+	q,
+	queryBy: ["title"],
+	filterBy: () => getFacetFilter(lettersCollection, facets),
+})) {
+	// ...
+}
+```
+
 `client.multiSearch()` sends several searches in one request. It only accepts searches of `defineSearch()`, which checks
 their fields.
 
@@ -140,16 +196,42 @@ the document, like `highlights.persons[1].hobbies[0]`, to render each match in a
 HTML of documents. A long text is highlighted as a snippet around the matches, with `highlightAffixWords` words on each
 side, or as a whole with `{ field: "body", full: true }` in `highlightFields`.
 
+To accept any string in filters, like from a URL, but still validate documents, define the field as a string that is
+checked in a pipe. A value that is not an option then matches nothing, rather than being dropped, which would show
+unfiltered results. The field is still indexed as `string`, but facet values and the documents to index are then typed as
+`string` too:
+
+```ts
+kind: v.pipe(v.string(), v.picklist(["letter", "postcard"])),
+```
+
 Search on the server when possible, so that the search key stays secret. `createTypesenseSearchClient()` also works in the
 browser, like for suggestions while typing, but its key is then public, so create a separate one that can only search the
 alias. Pass `{ signal }` as the last argument of a search to
-abort it, like when a newer search replaces it, or `{ timeout }` in milliseconds, which is 10 seconds by default.
+abort it, like when a newer search replaces it.
+
+Searches from a browser on another origin are preceded by a CORS preflight request, because the API key is sent in a
+header. Typesense needs `enable-cors`, and a proxy in front of it must let `OPTIONS` requests through, and the headers
+`content-type` and `x-typesense-api-key`.
+
+Searches time out after 10 seconds, including two retries after network errors and statuses like 503. `timeout`, `retries`
+and `attemptTimeout`, all but `retries` in milliseconds, are options of the client, and of each search in its last
+argument. A request that hangs uses up the whole `timeout`, unless `attemptTimeout` limits each attempt, so that it is
+retried:
+
+```ts
+const client = createTypesenseSearchClient({ url, apiKey, attemptTimeout: 3000 });
+
+await client.collection(lettersCollection).search(params, { retries: 0, signal });
+```
 
 ## Errors
 
 Clients throw a `CollectionNotFoundError`, like before the first indexing, a `TypesenseConflictError` when creating
 something that exists, or a `TypesenseImportError` with the documents that failed. A `FilterValueError`
-is for a value that Typesense cannot filter by, like one with a backtick, so handle it when filtering by user input. A
+is for a value that Typesense cannot filter by, like one with a backtick, so handle it when filtering by user input.
+Selected facet values don't throw: they match without the backtick, which Typesense ignores in strings, and blank ones match
+nothing. `getDocument()` returns `null` for such an ID. A
 `FieldSchemaError` is a bug in the definition of a collection. Other failed requests throw a subclass of `RequestError`, like `HttpError`,
 `TimeoutError`, or `ValidationError` for a document in a result that doesn't match the document schema, and `isServiceUnavailableError()` tells whether retrying later may succeed.
 
@@ -157,7 +239,9 @@ is for a value that Typesense cannot filter by, like one with a backtick, so han
 
 Typesense can join collections with references, but they point to the collection behind an alias when documents are
 indexed, so switching the alias of a referenced collection breaks joins until the referencing collection is indexed
-again. The client doesn't support them. Instead:
+again. The client doesn't support them, so there is no option to include fields of joined documents. For a collection that
+already has a reference, `f.raw("$works(id:*)")` filters by it, but the document schema removes the joined documents
+that Typesense then adds to the results. Instead:
 
 - Copy what results show of related records into each document, like `persons` above, or the title of a work into its
   translations. This also makes them searchable, facetable and sortable.
@@ -185,18 +269,18 @@ again. The client doesn't support them. Instead:
 
 ## Not supported
 
-| Not supported                                                 | Instead                                                                                                                     |
-| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Joins (`reference` fields)                                    | Copy what results show of related records into each document, or search the related collection by ID                        |
-| Semantic and hybrid search                                    | Send `vector_query` with `additionalParams`. The distance of hits is not returned, and `queryBy` only accepts string fields |
-| Presets and stopwords                                         | Create them with the HTTP API, and send `preset` or `stopwords` with `additionalParams`                                     |
-| Curation sets                                                 | `pinnedHits` and `hiddenHits` of each search                                                                                |
-| Partial updates of documents                                  | `upsert()` the whole document                                                                                               |
-| Changing the fields of a collection                           | Index again with `indexDocuments()`                                                                                         |
-| Generating scoped search keys                                 | Create a key for each collection with the admin client. Searches accept scoped keys that are generated elsewhere            |
-| Analytics, conversations, natural language and image search   | The HTTP API                                                                                                                |
-| Fields with `v.intersect()`, `v.lazy()` or `v.record()`       | An object schema with the fields. Types may accept the others, but `defineCollection()` throws                              |
-| Values of different types in a field, like `string \| number` | A field for each type                                                                                                       |
+| Not supported                                                 | Instead                                                                                                                                          |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Joins (`reference` fields)                                    | Copy what results show of related records into each document, or search the related collection by ID. `f.raw()` filters by an existing reference |
+| Semantic and hybrid search                                    | Send `vector_query` with `additionalParams`. The distance of hits is not returned, and `queryBy` only accepts string fields                      |
+| Presets and stopwords                                         | Create them with the HTTP API, and send `preset` or `stopwords` with `additionalParams`                                                          |
+| Curation sets                                                 | `pinnedHits` and `hiddenHits` of each search                                                                                                     |
+| Partial updates of documents                                  | `upsert()` the whole document                                                                                                                    |
+| Changing the fields of a collection                           | Index again with `indexDocuments()`                                                                                                              |
+| Generating scoped search keys                                 | Create a key for each collection with the admin client. Searches accept scoped keys that are generated elsewhere                                 |
+| Analytics, conversations, natural language and image search   | The HTTP API                                                                                                                                     |
+| Fields with `v.intersect()`, `v.lazy()` or `v.record()`       | An object schema with the fields. Types may accept the others, but `defineCollection()` throws                                                   |
+| Values of different types in a field, like `string \| number` | A field for each type                                                                                                                            |
 
 ## Coding agents
 

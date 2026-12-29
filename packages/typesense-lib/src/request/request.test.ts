@@ -10,7 +10,7 @@ import {
 	TimeoutError,
 	ValidationError,
 } from "./errors.ts";
-import { request } from "./request.ts";
+import { type Fetch, request } from "./request.ts";
 
 const url = "https://example.com/api?page=2";
 
@@ -421,6 +421,84 @@ describe("request retries", () => {
 		const response = await request(url, { fetch, responseType: "text", retries: 1 });
 
 		expect(response.data).toBe("ok");
+	});
+
+	describe("attemptTimeout", () => {
+		/** Responds after a delay, unless it is aborted before. */
+		function respondAfter(ms: number, attempts: { count: number }): Fetch {
+			return (_input, init) => {
+				attempts.count++;
+
+				return new Promise((resolve, reject) => {
+					const timer = setTimeout(() => {
+						resolve(new Response("ok"));
+					}, ms);
+					init!.signal!.addEventListener("abort", () => {
+						clearTimeout(timer);
+						reject(init!.signal!.reason as Error);
+					});
+				});
+			};
+		}
+
+		test("throws a TimeoutError after the last attempt", async () => {
+			const attempts = { count: 0 };
+
+			const reason: unknown = await request(url, {
+				attemptTimeout: 10,
+				fetch: respondAfter(5000, attempts),
+				responseType: "text",
+				retries: 1,
+			}).catch((error: unknown) => error);
+
+			expect(reason).toBeInstanceOf(TimeoutError);
+			expect(attempts.count).toBe(2);
+		});
+
+		test("does not retry when the whole request timed out, or when it is not safe", async () => {
+			for (const options of [
+				{ timeout: 10, attemptTimeout: 1000 },
+				{ attemptTimeout: 10, method: "post" },
+			] as const) {
+				const attempts = { count: 0 };
+
+				const reason: unknown = await request(url, {
+					...options,
+					fetch: respondAfter(5000, attempts),
+					responseType: "text",
+					retries: 2,
+				}).catch((error: unknown) => error);
+
+				expect(reason).toBeInstanceOf(TimeoutError);
+				expect(attempts.count).toBe(1);
+			}
+		});
+
+		test("applies while reading the body", async () => {
+			let attempts = 0;
+
+			const response = await request(url, {
+				attemptTimeout: 10,
+				fetch: (_input, init) => {
+					const body =
+						++attempts > 1
+							? "ok"
+							: new ReadableStream({
+									start(controller) {
+										init!.signal!.addEventListener("abort", () => {
+											controller.error(init!.signal!.reason);
+										});
+									},
+								});
+
+					return Promise.resolve(new Response(body));
+				},
+				responseType: "text",
+				retries: 1,
+			});
+
+			expect(response.data).toBe("ok");
+		});
 	});
 
 	test("does not retry methods that are not safe", async () => {

@@ -1,4 +1,5 @@
 import type {
+	Collection,
 	FacetField,
 	Field,
 	Fields,
@@ -6,7 +7,14 @@ import type {
 	StringField,
 	ValueOfField,
 } from "./collection.ts";
-import { type Filter, type FilterBuilder, FilterValueError, type Range } from "./filter.ts";
+import {
+	type Filter,
+	type FilterBuilder,
+	FilterValueError,
+	getFilterBuilder,
+	matchNothing,
+	type Range,
+} from "./filter.ts";
 import type { HighlightSegment } from "./highlight.ts";
 
 export type StringFacetField<TFields extends Fields> = FacetField<TFields> & StringField<TFields>;
@@ -177,6 +185,22 @@ export function getFacetBy(field: string, facet: AnyFacet): AnyFacetBy {
 	return { field, sort: facet.sort, order: facet.order, ranges: facet.ranges };
 }
 
+/**
+ * A selected value as Typesense can filter by it, or `null` when no document can match it, because selected values often
+ * come from a URL, which should have no results, rather than an error. Typesense ignores symbols when it compares strings,
+ * so a value with backticks, which cannot be escaped, still matches without them.
+ */
+function toFilterValue(value: string | number | boolean): string | number | boolean | null {
+	if (typeof value === "string") {
+		const text = value.replaceAll("`", "");
+
+		/** Typesense rejects blank values. */
+		return text.trim() !== "" ? text : null;
+	}
+
+	return typeof value === "number" && !Number.isFinite(value) ? null : value;
+}
+
 /** The filter of the selected values of a facet, or `null` without a selection. */
 export function getFacetCondition(
 	f: FilterBuilder<AnyFields>,
@@ -206,11 +230,52 @@ export function getFacetCondition(
 	}
 
 	/** Typesense compares the values with those of the field, which the types of the facet check. */
-	const values = selected as ReadonlyArray<string>;
+	const values = selected
+		.map((value) => toFilterValue(value))
+		.filter((value) => value != null) as Array<string>;
+
+	if (values.length === 0 || (facet.mode === "and" && values.length < selected.length)) {
+		return matchNothing;
+	}
 
 	return facet.mode === "and"
 		? f.and(...values.map((value) => f.eq(field, value)))
 		: f.in(field, values);
+}
+
+/**
+ * The filter of `facetedSearch()` for the selected values of all facets, or `null` without a selection, to use in
+ * `filterBy` of other searches, like to download all results.
+ */
+export function getFacetFilter<
+	TCollection extends Collection,
+	const TFacets extends FacetsOf<TCollection["fields"]>,
+>(
+	/** Only for the types of its fields. */
+	_collection: TCollection,
+	facets: TFacets & CheckedFacets<TFacets>,
+): Filter | null {
+	const f = getFilterBuilder<AnyFields>();
+
+	return f.and(
+		...Object.entries<AnyFacet>(facets).map(([field, facet]) => getFacetCondition(f, field, facet)),
+	);
+}
+
+/**
+ * Equal for values that a filter may not tell apart: Typesense ignores case, accents and symbols of strings, and returns
+ * the values of a number facet with six digits. May also be equal for other values.
+ */
+export function getComparisonKey(value: string | number | boolean): string {
+	if (typeof value === "number") {
+		return value.toPrecision(6);
+	}
+
+	/** Upper case, which replaces "ß" with "SS", like Typesense. */
+	return String(value)
+		.normalize("NFKD")
+		.toUpperCase()
+		.replaceAll(/[^\p{L}\p{N}]/gu, "");
 }
 
 /** Facets that need their own search for their counts, without their own selection. */

@@ -10,6 +10,8 @@ import {
 	defineCollection,
 	defineSearch,
 	type DocumentInputOf,
+	type FacetsOf,
+	getFacetFilter,
 	indexDocuments,
 } from "@acdh-oeaw/typesense-lib";
 import * as v from "valibot";
@@ -95,6 +97,27 @@ export async function facets(searchParams: URLSearchParams): Promise<unknown> {
 	// #endregion
 
 	return facets;
+}
+
+export async function download(
+	kinds: Array<"letter" | "postcard">,
+	write: (document: { id: string; title: string }) => void,
+): Promise<void> {
+	// #region all
+	const selection = {
+		kind: { mode: "or", selected: kinds },
+		year: { ranges: { old: { lt: 1900 }, new: { gte: 1900 } }, selected: ["new"] },
+	} as const satisfies FacetsOf<(typeof letters)["fields"]>;
+
+	for await (const { document } of client.collection(letters).searchAll({
+		q: "*",
+		queryBy: ["title"],
+		filterBy: (f) => f.and(f.eq("persons.name", "Anna"), getFacetFilter(letters, selection)),
+		includeFields: ["title"],
+	})) {
+		write(document);
+	}
+	// #endregion
 }
 
 export async function multi(): Promise<number> {

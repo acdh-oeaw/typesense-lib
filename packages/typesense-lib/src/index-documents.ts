@@ -5,7 +5,7 @@ import type { CollectionDocuments, ImportOptions, TypesenseIndexClient } from ".
 export interface IndexDocumentsOptions extends CollectionNameOptions {
 	client: {
 		collections: Pick<TypesenseIndexClient["collections"], "create" | "delete" | "list">;
-		aliases: Pick<TypesenseIndexClient["aliases"], "upsert">;
+		aliases: Pick<TypesenseIndexClient["aliases"], "retrieve" | "upsert">;
 		collection: <TCollection extends Collection>(
 			collection: TCollection,
 			options?: CollectionNameOptions,
@@ -15,6 +15,11 @@ export interface IndexDocumentsOptions extends CollectionNameOptions {
 	now?: number | undefined;
 	/** Allows replacing the documents with none, which is an error otherwise, like of a source that is not available. */
 	allowEmpty?: boolean | undefined;
+	/**
+	 * Also deletes the collection that the alias pointed to before, when something else created it, like a previous
+	 * indexing script. The API key then needs the action `aliases:get`, and access to that collection.
+	 */
+	deletePreviousCollection?: boolean | undefined;
 	/** Of the import, like smaller batches for large documents. */
 	importOptions?: Pick<ImportOptions, "batchSize" | "timeout"> | undefined;
 }
@@ -25,7 +30,8 @@ const aliasMetadataKey = "typesense_lib_alias";
 /**
  * Indexes the documents in a new collection, switches the alias to it, and deletes previous collections, so that search
  * keeps working with the previous documents until all new ones are indexed. Runs must not overlap, because Typesense
- * accepts an alias of a collection that another run has deleted. Only deletes collections that it created for the alias.
+ * accepts an alias of a collection that another run has deleted. Only deletes collections that it created for the alias,
+ * unless `deletePreviousCollection` is set.
  */
 export async function indexDocuments<TCollection extends Collection>(
 	collection: TCollection,
@@ -36,6 +42,7 @@ export async function indexDocuments<TCollection extends Collection>(
 	const {
 		allowEmpty = false,
 		client,
+		deletePreviousCollection = false,
 		importOptions,
 		name: alias = collection.name,
 		now = Date.now(),
@@ -47,6 +54,15 @@ export async function indexDocuments<TCollection extends Collection>(
 	if (existing.includes(alias)) {
 		throw new Error(
 			`The collection "${alias}" hides the alias with the same name, so it must be deleted first.`,
+		);
+	}
+
+	const adopted = deletePreviousCollection ? await client.aliases.retrieve(alias) : null;
+
+	/** Otherwise it would be left behind, and later runs would not know about it. */
+	if (adopted != null && !existing.includes(adopted)) {
+		throw new Error(
+			`Cannot delete the previous collection "${adopted}" of "${alias}", because it does not exist, or the API key has no access to it.`,
 		);
 	}
 
@@ -78,7 +94,10 @@ export async function indexDocuments<TCollection extends Collection>(
 	const previous = (await client.collections.list()).filter(({ name, metadata }) => {
 		const timestamp = getTimestamp(name, alias);
 
-		return metadata[aliasMetadataKey] === alias && timestamp != null && timestamp < now;
+		return (
+			name === adopted ||
+			(metadata[aliasMetadataKey] === alias && timestamp != null && timestamp < now)
+		);
 	});
 
 	await Promise.all(previous.map(({ name }) => client.collections.delete(name)));

@@ -41,19 +41,21 @@ export {
 export {
 	CollectionNotFoundError,
 	type ImportFailure,
+	type InvalidDocument,
 	TypesenseConflictError,
 	TypesenseImportError,
 } from "./errors.ts";
-export type {
-	FacetBy,
-	FacetCount,
-	FacetMode,
-	FacetQuery,
-	FacetRange,
-	FacetRanges,
-	Facets,
-	FacetsOf,
-	FacetStats,
+export {
+	type FacetBy,
+	type FacetCount,
+	type FacetMode,
+	type FacetQuery,
+	type FacetRange,
+	type FacetRanges,
+	type Facets,
+	type FacetsOf,
+	type FacetStats,
+	getFacetFilter,
 } from "./facets.ts";
 export {
 	type Condition,
@@ -70,6 +72,7 @@ export {
 	type CollectionInfo,
 	createTypesenseIndexClient,
 	type ExportOptions,
+	type FieldDifference,
 	type ImportOptions,
 	type TypesenseIndexClient,
 } from "./index-client.ts";
@@ -88,6 +91,7 @@ export type { Fetch } from "./request/request.ts";
 export {
 	type CollectionSearch,
 	createTypesenseSearchClient,
+	type DefinedSearchRequest,
 	defineSearch,
 	type FacetedSearchParams,
 	type GroupedSearchParams,
@@ -96,6 +100,10 @@ export {
 	type Highlights,
 	type InfixMode,
 	type QueryBy,
+	type ResultOf,
+	type SearchAllParams,
+	type SearchClientOptions,
+	type SearchDefaults,
 	type SearchGroup,
 	type SearchHit,
 	type SearchOptions,

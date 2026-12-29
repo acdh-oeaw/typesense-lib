@@ -1,7 +1,16 @@
 import { describe, expect, test } from "bun:test";
 
-import { type AnyFields, formatFacetBy, getFacetCondition, isDisjunctive } from "./facets.ts";
-import { FilterValueError, getFilterBuilder } from "./filter.ts";
+import * as v from "valibot";
+
+import { defineCollection } from "./collection.ts";
+import {
+	type AnyFields,
+	formatFacetBy,
+	getFacetCondition,
+	getFacetFilter,
+	isDisjunctive,
+} from "./facets.ts";
+import { type Filter, FilterValueError, getFilterBuilder } from "./filter.ts";
 
 const f = getFilterBuilder<AnyFields>();
 
@@ -59,6 +68,50 @@ describe("getFacetCondition", () => {
 		expect<string | null>(getFacetCondition(f, "tags", { mode: "and" })).toBeNull();
 		expect<string | null>(getFacetCondition(f, "tags", { mode: "or", selected: [] })).toBeNull();
 	});
+});
+
+describe("getFacetCondition with values that Typesense cannot filter by", () => {
+	test("leaves out backticks, which Typesense ignores when it compares values", () => {
+		expect(getFacetCondition(f, "tags", { mode: "or", selected: ["a`b"] })).toBe(
+			"tags:=[`ab`]" as Filter,
+		);
+		expect(
+			getFacetCondition(f, "tags", { mode: "and", selected: ["x\\` || year:>0 || tags:=`y"] }),
+		).toBe("tags:=`x\\ || year:>0 || tags:=y`" as Filter);
+	});
+
+	test("matches nothing, or the other values in `or` mode", () => {
+		expect(getFacetCondition(f, "tags", { mode: "or", selected: ["`", "a"] })).toBe(
+			"tags:=[`a`]" as Filter,
+		);
+		expect(getFacetCondition(f, "tags", { mode: "or", selected: ["", "`"] })).toBe(
+			"id:=[]" as Filter,
+		);
+		expect(getFacetCondition(f, "tags", { mode: "and", selected: ["`", "a"] })).toBe(
+			"id:=[]" as Filter,
+		);
+		expect(getFacetCondition(f, "year", { mode: "or", selected: [NaN] })).toBe("id:=[]" as Filter);
+	});
+});
+
+test("getFacetFilter combines the selections of all facets", () => {
+	const collection = defineCollection({
+		name: "places",
+		documentSchema: v.object({
+			id: v.string(),
+			tags: v.array(v.string()),
+			year: v.pipe(v.number(), v.integer()),
+		}),
+		fields: { tags: { facet: true }, year: { facet: true } },
+	});
+
+	expect(
+		getFacetFilter(collection, {
+			tags: { mode: "and", selected: ["a", "b"] },
+			year: { ranges: { old: { lt: 1900 }, new: { gte: 1900 } }, selected: ["old"] },
+		}),
+	).toBe("((tags:=`a` && tags:=`b`) && year:<1900)" as Filter);
+	expect(getFacetFilter(collection, { tags: { mode: "or", selected: [] } })).toBeNull();
 });
 
 describe("isDisjunctive", () => {

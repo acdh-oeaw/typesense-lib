@@ -110,7 +110,10 @@ function formatNumber(value: number): string {
 	return String(value);
 }
 
-/** Backticks escape all other characters, but cannot be escaped themselves. */
+/**
+ * Backticks escape all other characters, but cannot be escaped themselves. A backslash before them does not escape them
+ * either: Typesense reads what follows as part of the expression.
+ */
 function formatValue(value: string | number | boolean): string {
 	if (typeof value === "number") {
 		return formatNumber(value);
@@ -251,6 +254,9 @@ const builder = createFilterBuilder<Fields>();
 export function getFilterBuilder<TFields extends Fields>(): FilterBuilder<TFields> {
 	return builder as unknown as FilterBuilder<TFields>;
 }
+
+/** An empty list of IDs, which Typesense accepts, and which matches no documents. */
+export const matchNothing = "id:=[]" as Filter;
 
 /** Calls a `filterBy` function, which receives the builder for the fields of the collection. */
 export function buildFilter<TFields extends Fields>(

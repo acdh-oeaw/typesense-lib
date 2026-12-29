@@ -1,5 +1,6 @@
 import * as v from "valibot";
 
+import { ValidationError } from "./request/errors.ts";
 import { requestLines } from "./request/lines.ts";
 import { request } from "./request/request.ts";
 import {
@@ -8,15 +9,19 @@ import {
 	type CollectionNameOptions,
 	type DocumentInputOf,
 	type FieldSelection,
+	type Fields,
 	getCollectionSchema,
 	type HitDocument,
 	type IncludeField,
 	selectDocumentSchema,
 } from "./collection.ts";
 import {
+	createIssuesHandler,
+	getId,
 	type ImportFailure,
 	isNotFound,
 	mapErrors,
+	type OnInvalidDocument,
 	parseResponseWith,
 	TypesenseImportError,
 } from "./errors.ts";
@@ -29,6 +34,17 @@ export interface CollectionInfo {
 	createdAt: Date;
 	/** The `metadata` of its definition, which is empty without any. */
 	metadata: CollectionMetadata;
+}
+
+/** An option of a field that the collection on the server has another value for. */
+export interface FieldDifference {
+	/** Path of the field. */
+	field: string;
+	option: "facet" | "infix" | "locale" | "optional" | "sort" | "stem" | "type";
+	/** Of the definition. */
+	expected: string | boolean;
+	/** On the server, or `null` for the `type` of a field that does not exist there. */
+	actual: string | boolean | null;
 }
 
 export interface Alias {
@@ -45,11 +61,18 @@ export interface ImportOptions {
 	timeout?: number | false | undefined;
 }
 
-export interface ExportOptions<TInclude> {
+export interface ExportOptions<TInclude, TFields extends Fields = Fields> {
+	/** Sent in the URL, whose length servers and proxies limit, so not for filters by many values. */
+	filterBy?: ((f: FilterBuilder<TFields>) => Condition) | undefined;
 	/** Top-level fields that documents only contain, and `id`. */
 	includeFields?: ReadonlyArray<TInclude> | undefined;
 	/** Milliseconds to wait for each part of the response, or `false` for no limit. The default is 60 seconds. */
 	timeout?: number | false | undefined;
+	/**
+	 * Leaves out documents that don't match the document schema, and calls this function for each, rather than throwing a
+	 * `ValidationError`.
+	 */
+	onInvalidDocument?: OnInvalidDocument | undefined;
 }
 
 const defaultBulkTimeout = 60_000;
@@ -74,12 +97,13 @@ export interface CollectionDocuments<TCollection extends Collection> {
 		filterBy: (f: FilterBuilder<TCollection["fields"]>) => Condition,
 	) => Promise<number>;
 	/**
-	 * All documents, validated with the document schema, so with its output. With `includeFields`, only those top-level
+	 * All documents, or those that match `filterBy`, validated with the document schema, so with its output. Only reads, so
+	 * an API key with the action `documents:export` is enough. With `includeFields`, only those top-level
 	 * fields and `id`, like the IDs for a sitemap. Reads the documents as they are iterated, so that they don't need to
 	 * fit into memory, and throws errors while iterating. `Array.fromAsync()` returns them as an array.
 	 */
 	export: <const TInclude extends IncludeField<TCollection> = never>(
-		options?: ExportOptions<TInclude>,
+		options?: ExportOptions<TInclude, TCollection["fields"]>,
 	) => AsyncIterable<HitDocument<TCollection, FieldSelection<never, TInclude>>>;
 }
 
@@ -97,6 +121,16 @@ export interface TypesenseIndexClient {
 		/** Throws a `TypesenseConflictError` when a collection with the name exists. */
 		create: (collection: Collection, options?: CollectionNameOptions) => Promise<void>;
 		retrieve: (name: string) => Promise<CollectionInfo | null>;
+		/**
+		 * Compares the fields of the definition with those on the server, like in CI for a collection that something else
+		 * indexes, and returns the differences, which are none when searches can use all fields. Only compares options that
+		 * the definition depends on, so not `additionalOptions`, options that only the server has, or its other fields. Needs
+		 * the action `collections:get`. Throws a `CollectionNotFoundError` when the collection does not exist.
+		 */
+		verify: (
+			collection: Collection,
+			options?: CollectionNameOptions,
+		) => Promise<Array<FieldDifference>>;
 		/** The collections that the API key has access to. */
 		list: () => Promise<Array<CollectionInfo>>;
 		delete: (name: string) => Promise<void>;
@@ -127,6 +161,49 @@ const collectionInfoSchema = v.pipe(
 		};
 	}),
 );
+
+const serverFieldSchema = v.object({
+	name: v.string(),
+	type: v.string(),
+	facet: v.optional(v.boolean(), false),
+	infix: v.optional(v.boolean(), false),
+	locale: v.optional(v.string(), ""),
+	optional: v.optional(v.boolean(), false),
+	sort: v.optional(v.boolean(), false),
+	stem: v.optional(v.boolean(), false),
+});
+
+function getFieldDifferences(
+	collection: Collection,
+	serverFields: ReadonlyArray<v.InferOutput<typeof serverFieldSchema>>,
+): Array<FieldDifference> {
+	const sortFields = new Set(collection.sortFields);
+
+	return Object.entries(collection.fields).flatMap(([path, { type, optional, options }]) => {
+		const actual = serverFields.find(({ name }) => name === path);
+
+		if (actual == null) {
+			return [{ field: path, option: "type", expected: type, actual: null }];
+		}
+
+		/** Only what the definition depends on, like not a field that is only a facet on the server. */
+		const expected: Partial<Record<FieldDifference["option"], string | boolean>> = {
+			type,
+			...(optional ? undefined : { optional }),
+			...(options.facet === true ? { facet: true } : undefined),
+			...(sortFields.has(path) ? { sort: true } : undefined),
+			...(options.infix === true ? { infix: true } : undefined),
+			...(options.stem != null ? { stem: options.stem } : undefined),
+			...(options.locale != null ? { locale: options.locale } : undefined),
+		};
+
+		return (Object.keys(expected) as Array<FieldDifference["option"]>)
+			.filter((option) => expected[option] !== actual[option])
+			.map((option): FieldDifference => {
+				return { field: path, option, expected: expected[option]!, actual: actual[option] };
+			});
+	});
+}
 
 const aliasSchema = v.pipe(
 	v.object({ name: v.string(), collection_name: v.string() }),
@@ -166,15 +243,6 @@ function parseLines(text: string): Array<unknown> {
 		.split("\n")
 		.filter((line) => line !== "")
 		.map((line) => JSON.parse(line) as unknown);
-}
-
-function getId(document: unknown): string | undefined {
-	return typeof document === "object" &&
-		document != null &&
-		"id" in document &&
-		typeof document.id === "string"
-		? document.id
-		: undefined;
 }
 
 /**
@@ -327,22 +395,40 @@ export function createTypesenseIndexClient(options: ClientOptions): TypesenseInd
 			},
 
 			async *export<const TInclude extends IncludeField<TCollection> = never>(
-				exportOptions: ExportOptions<TInclude> = {},
+				exportOptions: ExportOptions<TInclude, TCollection["fields"]> = {},
 			) {
-				const { includeFields = [], timeout = defaultBulkTimeout } = exportOptions;
+				const {
+					filterBy,
+					includeFields = [],
+					onInvalidDocument,
+					timeout = defaultBulkTimeout,
+				} = exportOptions;
 				const documentSchema = selectDocumentSchema(collection, { includeFields });
-				const parameters =
-					includeFields.length > 0
-						? { include_fields: [...new Set(["id", ...includeFields])].join(",") }
-						: {};
+				const parameters = {
+					filter_by: buildFilter(filterBy) ?? undefined,
+					include_fields:
+						includeFields.length > 0 ? [...new Set(["id", ...includeFields])].join(",") : undefined,
+				};
 				const url = endpoint(`/collections/${segment(name)}/documents/export`, parameters);
 				const lines = await mapErrors(requestLines(url, { fetch, headers, timeout }), name);
 
+				const handleIssues = createIssuesHandler(name, { method: "GET", url }, onInvalidDocument);
+
 				for await (const line of lines) {
-					/** The types pick the included fields, which the schema validates. */
-					yield parseResponseWith({ method: "GET", url }, () =>
-						v.parse(documentSchema, JSON.parse(line)),
-					) as HitDocument<TCollection, FieldSelection<never, TInclude>>;
+					const document = parseResponseWith(
+						{ method: "GET", url },
+						() => JSON.parse(line) as unknown,
+					);
+					const result = v.safeParse(documentSchema, document);
+
+					if (result.success) {
+						/** The types pick the included fields, which the schema validates. */
+						yield result.output as HitDocument<TCollection, FieldSelection<never, TInclude>>;
+					} else if (handleIssues != null) {
+						handleIssues(document, result.issues);
+					} else {
+						throw new ValidationError({ issues: result.issues, method: "GET", url: url.href });
+					}
 				}
 			},
 		};
@@ -384,6 +470,20 @@ export function createTypesenseIndexClient(options: ClientOptions): TypesenseInd
 
 					throw error;
 				}
+			},
+
+			async verify(collection, { name = collection.name } = {}) {
+				const { data } = await mapErrors(
+					request(endpoint(`/collections/${segment(name)}`), {
+						fetch,
+						headers,
+						responseType: "json",
+						schema: v.object({ fields: v.array(serverFieldSchema) }),
+					}),
+					name,
+				);
+
+				return getFieldDifferences(collection, data.fields);
 			},
 
 			async list() {

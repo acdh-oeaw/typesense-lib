@@ -46,6 +46,7 @@ function createFakeClient(server: FakeServer, overrides: FakeOverrides = {}): Fa
 				),
 		},
 		aliases: {
+			retrieve: (alias) => Promise.resolve(server.aliases.get(alias) ?? null),
 			upsert:
 				overrides.upsertAlias ??
 				((alias, collection) => {
@@ -109,6 +110,41 @@ describe("indexDocuments", () => {
 		await indexDocuments(collection, documents, { client, now: 2 });
 
 		expect(Array.from(server.collections.keys())).toStrictEqual([...others, "app_2"]);
+	});
+
+	test("only deletes the collection of an alias that something else created when asked to", async () => {
+		const server = createFakeServer(["app__0", "other"], [["app", "app__0"]]);
+		const client = createFakeClient(server);
+
+		await indexDocuments(collection, documents, { client, now: 1, deletePreviousCollection: true });
+
+		expect(Array.from(server.collections.keys())).toStrictEqual(["other", "app_1"]);
+
+		/** Later runs, and an alias that does not exist yet, can keep the option. */
+		await indexDocuments(collection, documents, { client, now: 2, deletePreviousCollection: true });
+		await indexDocuments(collection, documents, {
+			client,
+			name: "new",
+			now: 2,
+			deletePreviousCollection: true,
+		});
+
+		expect(Array.from(server.collections.keys())).toStrictEqual(["other", "app_2", "new_2"]);
+	});
+
+	test("changes nothing when it could not delete the previous collection", async () => {
+		/** Like with an API key for other collections, which `list()` leaves out. */
+		const server = createFakeServer([], [["app", "app__0"]]);
+
+		const reason: unknown = await indexDocuments(collection, documents, {
+			client: createFakeClient(server),
+			now: 1,
+			deletePreviousCollection: true,
+		}).catch((error: unknown) => error);
+
+		expect((reason as Error).message).toContain("app__0");
+		expect(server.aliases.get("app")).toBe("app__0");
+		expect(server.collections.size).toBe(0);
 	});
 
 	test("uses the name of the options for the alias", async () => {
