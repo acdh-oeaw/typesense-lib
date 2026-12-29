@@ -55,8 +55,9 @@ add all fields that an app needs, like when it offers documents as a download.
 ### Browser bundles
 
 `defineCollection()` runs when its module is loaded, so importing anything from that module in a client component, like
-the options of a picklist to validate search params, can add this library and Valibot to the browser bundle. Rollup
-removes a definition that is not used, but not all bundlers do. Keep such constants in their own module, which the
+the options of a picklist to validate search params, can add this library and Valibot to the browser bundle. Rolldown,
+which Vite uses, removes a definition that is not used, but can keep a small part of the library, and other bundlers may
+keep all of it. Keep such constants in their own module, which the
 definition imports:
 
 ```ts
