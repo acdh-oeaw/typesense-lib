@@ -121,7 +121,8 @@ if (info?.metadata.revision !== revision) {
 
 When the alias already points to a collection that something else created, like a previous indexing script, that
 collection is kept, unless `deletePreviousCollection` is set. The first run then deletes it after switching the alias, and
-the index key also needs the action `aliases:get`, and access to that collection.
+the index key also needs the action `aliases:get`, and access to that collection. When that collection was already
+deleted, the run repairs the alias, but the key also needs the action `collections:get` for its name.
 
 Options of a field that the client does not support yet go in `additionalOptions`, like `{ num_dim: 256 }` for a vector.
 

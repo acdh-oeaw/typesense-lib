@@ -11,11 +11,15 @@ import type {
 	ImportOptions,
 	TypesenseIndexClient,
 } from "./index-client.ts";
+import { HttpError } from "./request/errors.ts";
 
 /** The `name` is that of the alias, which is the name of the collection by default. */
 export interface IndexDocumentsOptions extends CollectionNameOptions {
 	client: {
-		collections: Pick<TypesenseIndexClient["collections"], "create" | "delete" | "list">;
+		collections: Pick<
+			TypesenseIndexClient["collections"],
+			"create" | "delete" | "list" | "retrieve"
+		>;
 		aliases: Pick<TypesenseIndexClient["aliases"], "retrieve" | "upsert">;
 		collection: <TCollection extends Collection>(
 			collection: TCollection,
@@ -28,7 +32,8 @@ export interface IndexDocumentsOptions extends CollectionNameOptions {
 	allowEmpty?: boolean | undefined;
 	/**
 	 * Also deletes the collection that the alias pointed to before, when something else created it, like a previous
-	 * indexing script. The API key then needs the action `aliases:get`, and access to that collection.
+	 * indexing script. The API key then needs the action `aliases:get`, and access to that collection. When that
+	 * collection does not exist anymore, it also needs the action `collections:get`, to tell that from missing access.
 	 */
 	deletePreviousCollection?: boolean | undefined;
 	/**
@@ -78,11 +83,8 @@ export async function indexDocuments<TCollection extends Collection>(
 
 	const adopted = deletePreviousCollection ? await client.aliases.retrieve(alias) : null;
 
-	/** Otherwise it would be left behind, and later runs would not know about it. */
 	if (adopted != null && !existing.includes(adopted)) {
-		throw new Error(
-			`Cannot delete the previous collection "${adopted}" of "${alias}", because it does not exist, or the API key has no access to it.`,
-		);
+		await assertAccess(client, alias, adopted);
 	}
 
 	await client.collections.create(
@@ -146,6 +148,30 @@ export async function indexDocuments<TCollection extends Collection>(
 	 * later run has deleted the new collection by now, because it may not know about the earlier one.
 	 */
 	await switchAlias(client, alias, next, { isRepair: true });
+}
+
+/**
+ * Throws when the API key may have no access to the previous collection, which `list()` leaves out like one that does not
+ * exist. Otherwise it would be left behind, and later runs would not know about it.
+ */
+async function assertAccess(
+	client: IndexDocumentsOptions["client"],
+	alias: string,
+	previous: string,
+): Promise<void> {
+	try {
+		/** Resolves with `null` for a collection that does not exist, only when the API key would have access to it. */
+		await client.collections.retrieve(previous);
+	} catch (error) {
+		if (error instanceof HttpError && error.status === 401) {
+			throw new Error(
+				`Cannot delete the previous collection "${previous}" of "${alias}", because the API key has no access to it. If it does not exist anymore, the API key needs the action \`collections:get\` for it.`,
+				{ cause: error },
+			);
+		}
+
+		throw error;
+	}
 }
 
 /** A collection that a run of `indexDocuments()` created. */
