@@ -5,6 +5,7 @@ import * as v from "valibot";
 import { type CollectionMetadata, defineCollection } from "./collection.ts";
 import { CollectionNotFoundError } from "./errors.ts";
 import { type IndexDocumentsOptions, indexDocuments } from "./index-documents.ts";
+import { HttpError } from "./request/errors.ts";
 
 interface FakeServer {
 	collections: Map<string, ReadonlyArray<{ id: string }>>;
@@ -17,6 +18,7 @@ type FakeClient = IndexDocumentsOptions["client"];
 interface FakeOverrides {
 	import?: () => Promise<{ count: number }>;
 	delete?: (name: string) => Promise<void>;
+	retrieve?: FakeClient["collections"]["retrieve"];
 	upsertAlias?: (alias: string, collection: string) => Promise<void>;
 }
 
@@ -45,6 +47,7 @@ function createFakeClient(server: FakeServer, overrides: FakeOverrides = {}): Fa
 						};
 					}),
 				),
+			retrieve: overrides.retrieve ?? (() => Promise.resolve(null)),
 		},
 		aliases: {
 			retrieve: (alias) => Promise.resolve(server.aliases.get(alias) ?? null),
@@ -133,12 +136,34 @@ describe("indexDocuments", () => {
 		expect(Array.from(server.collections.keys())).toStrictEqual(["other", "app_2", "new_2"]);
 	});
 
+	test("repairs an alias of a deleted collection when asked to delete the previous one", async () => {
+		const server = createFakeServer([], [["app", "gone"]]);
+
+		await indexDocuments(collection, documents, {
+			client: createFakeClient(server),
+			now: 1,
+			deletePreviousCollection: true,
+		});
+
+		expect(server.aliases.get("app")).toBe("app_1");
+		expect(Array.from(server.collections.keys())).toStrictEqual(["app_1"]);
+	});
+
 	test("changes nothing when it could not delete the previous collection", async () => {
 		/** Like with an API key for other collections, which `list()` leaves out. */
 		const server = createFakeServer([], [["app", "app__0"]]);
+		const retrieve = () =>
+			Promise.reject(
+				new HttpError({
+					method: "GET",
+					url: "http://localhost:8108/collections/app__0",
+					body: "",
+					response: new Response(null, { status: 401 }),
+				}),
+			);
 
 		const reason: unknown = await indexDocuments(collection, documents, {
-			client: createFakeClient(server),
+			client: createFakeClient(server, { retrieve }),
 			now: 1,
 			deletePreviousCollection: true,
 		}).catch((error: unknown) => error);
@@ -235,6 +260,7 @@ describe("indexDocuments", () => {
 				collections: {
 					create: (...args) => before(() => base.collections.create(...args)),
 					list: () => before(() => base.collections.list()),
+					retrieve: (name) => before(() => base.collections.retrieve(name)),
 					delete: (name) =>
 						before(() =>
 							server.collections.has(name)

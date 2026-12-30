@@ -328,6 +328,46 @@ test("deletes the collection that an alias pointed to before, when asked to", as
 	}
 });
 
+test("repairs an alias of a deleted collection, unless the API key may have no access to it", async () => {
+	const name = `${alias}-gone`;
+	const previous = `${name}__1`;
+	const run = (client: typeof index, now: number) =>
+		indexDocuments(collection, documents, { client, name, now, deletePreviousCollection: true });
+	const admin = createTypesenseAdminClient(options);
+	const key = await admin.keys.create({
+		description: name,
+		actions: [
+			"collections:list",
+			"collections:get",
+			"collections:create",
+			"collections:delete",
+			"documents:import",
+			"documents:create",
+			"aliases:get",
+			"aliases:upsert",
+		],
+		collections: [`${name}(_[0-9]+)?`],
+	});
+	await index.aliases.upsert(name, previous);
+
+	try {
+		const scoped = createTypesenseIndexClient({ ...options, apiKey: key.value });
+
+		await expect(run(scoped, 1)).rejects.toThrow(previous);
+		expect(await index.aliases.retrieve(name)).toBe(previous);
+
+		await run(index, 2);
+		expect(await index.aliases.retrieve(name)).toBe(`${name}_2`);
+
+		await index.aliases.upsert(name, `${name}_1`);
+		await run(scoped, 3);
+		expect(await index.aliases.retrieve(name)).toBe(`${name}_3`);
+	} finally {
+		await admin.keys.delete(key.id);
+		await index.aliases.delete(name);
+	}
+});
+
 test("filters by an existing reference, whose fields the document schema leaves out", async () => {
 	const related = `${alias}-related`;
 	const letters = defineCollection({
