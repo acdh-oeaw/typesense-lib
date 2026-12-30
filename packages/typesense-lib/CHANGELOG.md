@@ -1,5 +1,12 @@
 # @acdh-oeaw/typesense-lib
 
+## 0.3.1
+
+### Patch Changes
+
+- [#51](https://github.com/acdh-oeaw/typesense-lib/pull/51) [`ec5ba61`](https://github.com/acdh-oeaw/typesense-lib/commit/ec5ba610af96a947b3368f91d2139e746f8bc0b5) Thanks [@stefanprobst](https://github.com/stefanprobst)! - `indexDocuments()` with `deletePreviousCollection` no longer fails when the alias points to a collection that does not
+  exist anymore. The API key needs the action `collections:get` for that. Fakes of its client need `collections.retrieve`.
+
 ## 0.3.0
 
 ### Minor Changes
